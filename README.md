@@ -8,6 +8,9 @@ A small web app for meetings, actions and project planning. It runs entirely in 
 - **Actions**: a one-week calendar (weekends optional). Each action has a tick button to complete it (tick again to reopen). Click an action's text to edit it in place; Enter saves, Esc cancels. ✎ opens owner, date and project; ✕ deletes it, with Undo for a few seconds. Deleted actions are only flagged in the Sheet's `deleted` column, never removed, so IDs are never reused. Actions without a date wait in the "Needs a date" tray below; drag one onto a day to date it. Overdue actions show in their own column for the current week.
 - **Projects**: one card per project, with free-text notes, checklists and that project's open actions. Notes and lists save to the Sheet as you type.
 
+- **Undo**: every change to an action (complete, reopen, date, edit, delete) goes on an undo list for the session. The **Undo** button in the top bar steps back one change at a time, most recent first; Ctrl/Cmd+Z does the same outside text boxes.
+- **On a phone** (720px wide or less) the app switches layout: a bottom tab bar with **Day**, **Projects** and **Meetings**. Day shows one day at a time (swipe left/right or use the arrows), with overdue actions on today, and a collapsible "Needs a date" list where one tap sets an action to the day you're viewing. Projects shows the project list on the left and the selected project's notes and lists on the right.
+
 Every change the app makes to an action is also written to the Sheet's History tab, with "Task Manager" as the evidence.
 
 ## Where the data lives

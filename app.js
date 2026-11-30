@@ -86,7 +86,17 @@ document.addEventListener('keydown', renewOnGesture, true);
 
 /* ---------- Google APIs ---------- */
 class AuthError extends Error {}
-async function api(url, opts = {}) {
+/* writes go to Google one at a time, in the order they were made, so a quick
+   change-then-undo can never land in the wrong order */
+let writeChain = Promise.resolve();
+function api(url, opts = {}) {
+  if (!opts.method || opts.method === 'GET') return rawApi(url, opts);
+  const run = () => rawApi(url, opts);
+  const p = writeChain.then(run, run);
+  writeChain = p.catch(() => {});
+  return p;
+}
+async function rawApi(url, opts = {}) {
   if (!signedIn() && renewing) await renewing;
   if (!signedIn()) throw new AuthError('Signed out');
   const r = await fetch(url, Object.assign({}, opts, { headers: Object.assign({ Authorization: 'Bearer ' + token }, opts.body ? { 'Content-Type': 'application/json' } : {}) }));
@@ -179,7 +189,9 @@ async function nextId(key, prefix, width) {
 }
 
 /* ---------- derived ---------- */
-const S = { tab: 'actions', meeting: null, mtab: 'notes', mq: '', week: monday(TODAY()), who: 'all', weekends: false };
+const S = { tab: 'actions', meeting: null, mtab: 'notes', mq: '', week: monday(TODAY()), who: 'all', weekends: false, day: TODAY(), proj: null, nodateOpen: false };
+const MOBILE = window.matchMedia('(max-width: 720px)');
+const isMobile = () => MOBILE.matches;
 try { S.weekends = localStorage.getItem('tm-weekends') === '1'; } catch (_) {}
 const mById = id => DB.allMeetings.find(m => m.id === id);
 const aById = id => DB.actions.find(a => a.id === id);
@@ -194,17 +206,24 @@ const shortName = n => !n ? 'Unassigned' : (meName() && n.trim().toLowerCase() =
 
 /* ---------- shell ---------- */
 const NAV = [['meetings', 'Meetings'], ['actions', 'Actions']];
+const NAV_MOBILE = [['actions', 'Day'], ['projects', 'Projects'], ['meetings', 'Meetings']];
 function render() {
-  $('tabs').innerHTML = NAV.map(([k, l]) => `<a href="#${k}" class="${S.tab === k ? 'on' : ''}">${l}</a>`).join('');
+  const nav = isMobile() ? NAV_MOBILE : NAV;
+  const cur = S.tab === 'projects' && !isMobile() ? 'actions' : S.tab;
+  $('tabs').innerHTML = nav.map(([k, l]) => `<a href="#${k}" class="${cur === k ? 'on' : ''}">${l}</a>`).join('');
   $('refresh').hidden = $('settings').hidden = false;
+  updateUndo();
+  document.body.classList.toggle('mobile', isMobile());
   if (S.tab === 'meetings') { if (S.meeting) meetingPage(); else view.innerHTML = meetingsIndex(); }
+  else if (isMobile()) view.innerHTML = S.tab === 'projects' ? mobileProjects() : mobileDay();
   else view.innerHTML = actionsPage();
   bindAfter();
 }
+MOBILE.addEventListener('change', () => { if (DB.sheetIds.Actions !== undefined) render(); });
 function route() {
   const h = decodeURIComponent(location.hash.slice(1));
   if (h.startsWith('meeting-')) { S.tab = 'meetings'; S.meeting = h.slice(8); S.mtab = 'notes'; }
-  else { S.tab = NAV.some(n => n[0] === h) ? h : 'actions'; S.meeting = null; }
+  else { S.tab = ['meetings', 'actions', 'projects'].includes(h) ? h : 'actions'; S.meeting = null; }
   render(); window.scrollTo(0, 0);
 }
 
@@ -386,32 +405,54 @@ function weekView() {
   </div></div>`;
 }
 
+/* ---------- undo: every change to an action can be undone, most recent first ---------- */
+const undoStack = [];
+function remember(a, label) {
+  undoStack.push({ a, before: Object.assign({}, a), label });
+  if (undoStack.length > 100) undoStack.shift();
+  updateUndo();
+}
+function updateUndo() {
+  const b = $('undo'); if (!b) return;
+  b.hidden = !undoStack.length;
+  b.querySelector('.n').textContent = undoStack.length;
+  b.title = undoStack.length ? 'Undo: ' + undoStack[undoStack.length - 1].label : '';
+}
+function undoLast() {
+  const u = undoStack.pop(); if (!u) return;
+  const a = u.a; ACTION_COLS.forEach(k => { a[k] = u.before[k] ?? ''; });
+  if (a.deleted !== 'TRUE' && !DB.actions.includes(a)) { DB.actions.push(a); DB.actions.sort((x, y) => x.id.localeCompare(y.id)); }
+  render(); toast('Undone: ' + u.label);
+  track(Promise.all([saveAction(a), logHistory(a.id, 'Undo: ' + u.label)]));
+}
+const short = t => t.length > 48 ? t.slice(0, 46) + '…' : t;
+
 /* action changes: update locally, render, then write to the Sheet */
 function setClosed(a, closed) {
   const was = a.status;
+  remember(a, `${closed ? 'complete' : 'reopen'} “${short(a.title)}”`);
   a.status = closed ? 'Closed' : 'Open';
   a.closed_date = closed ? TODAY() : '';
   if (!closed) a.close_note = '';
   else if (!a.close_note) a.close_note = 'Closed in Task Manager';
-  render(); toast(closed ? `Closed: ${a.title}` : `Reopened: ${a.title}`);
+  render(); toast(closed ? `Completed: ${short(a.title)}` : `Reopened: ${short(a.title)}`, undoLast);
   track(Promise.all([saveAction(a), logHistory(a.id, `Status: ${was} → ${a.status}`)]));
 }
 function setDue(a, due) {
   const was = a.due;
   if ((was || '') === (due || '')) return;
+  remember(a, `date change on “${short(a.title)}”`);
   a.due = due || '';
-  render(); toast(due ? `${a.id} due ${fmt(due)}` : `${a.id} date cleared`);
+  render(); toast(due ? `Due ${fmt(due)}: ${short(a.title)}` : `Date cleared: ${short(a.title)}`, undoLast);
   track(Promise.all([saveAction(a), logHistory(a.id, `Due: ${was || 'none'} → ${due || 'none'}`)]));
 }
 function deleteAction(a) {
   const i = DB.actions.indexOf(a); if (i < 0) return;
+  remember(a, `delete “${short(a.title)}”`);
   DB.actions.splice(i, 1); a.deleted = 'TRUE';
   render();
   track(Promise.all([saveAction(a), logHistory(a.id, 'Deleted')]));
-  toast(`Deleted: ${a.title}`, () => {
-    a.deleted = ''; DB.actions.splice(Math.min(i, DB.actions.length), 0, a); render(); toast('Restored');
-    track(Promise.all([saveAction(a), logHistory(a.id, 'Restored (undo delete)')]));
-  });
+  toast(`Deleted: ${short(a.title)}`, undoLast);
 }
 function startTitleEdit(el) {
   const a = aById(el.dataset.etitle); if (!a || el.querySelector('textarea')) return;
@@ -424,7 +465,8 @@ function startTitleEdit(el) {
     if (finished) return; finished = true;
     const v = ta.value.replace(/\s+/g, ' ').trim();
     if (save && v && v !== a.title) {
-      const was = a.title; a.title = v; render(); toast('Saved');
+      remember(a, `edit to “${short(a.title)}”`);
+      const was = a.title; a.title = v; render(); toast('Saved', undoLast);
       track(Promise.all([saveAction(a), logHistory(a.id, `Title: ${was} → ${v}`)]));
     } else render();
   };
@@ -434,7 +476,7 @@ function startTitleEdit(el) {
 }
 function editAction(id, meetingForNew) {
   const isNew = !id;
-  const a = isNew ? { title: '', owner: CFG.me, for: '', raised_in: meetingForNew || '', project: meetingForNew ? ((mById(meetingForNew) || {}).projects || '').split(';')[0].trim() : '', due: '', due_note: '', status: 'Open' } : aById(id);
+  const a = isNew ? { title: '', owner: CFG.me, for: '', raised_in: meetingForNew || '', project: meetingForNew ? ((mById(meetingForNew) || {}).projects || '').split(';')[0].trim() : '', due: isMobile() && S.tab === 'actions' && !meetingForNew ? S.day : '', due_note: '', status: 'Open' } : aById(id);
   const opt = (v, l, c) => `<option value="${esc(v)}" ${c === v ? 'selected' : ''}>${esc(l)}</option>`;
   layer.innerHTML = `<div class="scrim" data-close="1"></div><div class="modal" role="dialog" aria-label="${isNew ? 'Add action' : 'Edit action'}">
     <div class="bar" style="justify-content:space-between"><h2>${isNew ? 'Add action' : esc(a.id)}</h2><button class="btn sm" data-close="1" aria-label="Close">✕</button></div>
@@ -465,9 +507,10 @@ async function submitAction(id) {
     const closeEl = $('f-close');
     if (v.status === 'Closed' && a.status !== 'Closed') { v.closed_date = TODAY(); v.close_note = 'Closed in Task Manager'; }
     if (v.status === 'Open') { v.closed_date = ''; v.close_note = ''; }
+    if (changes.length || closeEl) remember(a, `edit to “${short(a.title)}”`);
     Object.assign(a, v);
     if (closeEl && v.status === 'Closed') a.close_note = closeEl.value.trim() || a.close_note;
-    render(); toast('Saved');
+    render(); toast('Saved', changes.length ? undoLast : null);
     if (changes.length || closeEl) track(Promise.all([saveAction(a), ...(changes.length ? [logHistory(a.id, changes.join('; '))] : [])]));
     return;
   }
@@ -486,7 +529,10 @@ const COLORS = ['#0D6770', '#3D5A99', '#9A6512', '#5B4FA0', '#2D7445', '#B3362E'
 function planningSection() {
   const ps = DB.projects;
   return `<div class="section-h"><div><h2 style="font-size:1.25rem">Projects</h2><p>Notes and lists for each project. They save to the Sheet as you type.</p></div></div>
-  <div class="cards">${ps.map(p => {
+  <div class="cards">${ps.map(projectCard).join('')}
+    <button class="newcard" data-padd="1">+ New project card</button></div>`;
+}
+function projectCard(p) {
     const acts = DB.actions.filter(a => a.project === p.name && !done(a));
     const k = p._row;
     return `<article class="pcard" style="--pc:${esc(/^#[0-9a-f]{6}$/i.test(p.color) ? p.color : '#0D6770')}">
@@ -499,8 +545,48 @@ function planningSection() {
         ${acts.length ? `<div class="pacts"><span class="lbl">Open actions on this project</span>${acts.map(a => `<span><button class="link" data-edit="${esc(a.id)}">${esc(a.title)}</button> <span class="id">${esc(shortName(a.owner))}${isDate(a.due) ? ' · ' + fmt(a.due) : ''}</span></span>`).join('')}</div>` : ''}
         <div class="pfoot"><button class="btn sm" data-ladd="${k}">Add list</button><span id="pc-${k}"><button class="btn ghost sm" data-pdel="${k}">Delete card</button></span></div>
       </div></article>`;
-  }).join('')}
-    <button class="newcard" data-padd="1">+ New project card</button></div>`;
+}
+
+/* ---------- mobile: one day at a time, swipe to move ---------- */
+const skipWeekend = (d, step) => { if (S.weekends) return d; let x = d; while ([0, 6].includes(D(x).getDay())) x = addDays(x, step); return x; };
+function dayLabel(d) {
+  const diff = Math.round((D(d) - D(TODAY())) / 86400000);
+  return diff === 0 ? 'Today' : diff === 1 ? 'Tomorrow' : diff === -1 ? 'Yesterday' : D(d).toLocaleDateString('en-AU', { weekday: 'long' });
+}
+function mRow(a, setDay) {
+  return `<div class="mact ${isMine(a) ? 'mine' : 'other'} ${done(a) ? 'done' : ''} ${late(a) ? 'late' : ''}">
+    <button class="tick" data-tick="${esc(a.id)}" aria-label="${done(a) ? 'Reopen' : 'Mark complete'}">✓</button>
+    <div class="cbody"><span class="ct" data-etitle="${esc(a.id)}">${esc(a.title)}</span><small>${esc(shortName(a.owner))}${a.project ? ' · ' + esc(a.project) : ''}${late(a) ? ' · was due ' + fmt(a.due) : ''}</small>
+      ${setDay ? `<span class="mbtns"><button class="btn sm" data-setday="${esc(a.id)}">Due ${esc(dayLabel(S.day).toLowerCase() === 'today' ? 'today' : fmt(S.day))}</button></span>` : ''}</div>
+    <span class="mside"><button class="cbtn" data-edit="${esc(a.id)}" aria-label="Edit details">✎</button><button class="cbtn del" data-del="${esc(a.id)}" aria-label="Delete">✕</button></span></div>`;
+}
+function mobileDay() {
+  S.day = skipWeekend(S.day, 1);
+  const vis = DB.actions.filter(whoOk);
+  const due = vis.filter(a => a.due === S.day);
+  const overdue = S.day === TODAY() ? vis.filter(a => late(a)) : [];
+  const nodate = vis.filter(a => !done(a) && !isDate(a.due));
+  const who = `<div class="seg sm"><button data-who="all" class="${S.who === 'all' ? 'on' : ''}">All</button><button data-who="mine" class="${S.who === 'mine' ? 'on' : ''}">Mine</button><button data-who="others" class="${S.who === 'others' ? 'on' : ''}">Others</button></div>`;
+  return `<div class="dayhead" id="dayhead">
+      <button class="dnav" data-dd="-1" aria-label="Previous day">‹</button>
+      <div class="dtitle"><b>${esc(dayLabel(S.day))}</b><span>${esc(D(S.day).toLocaleDateString('en-AU', { day: 'numeric', month: 'long' }))}</span></div>
+      <button class="dnav" data-dd="1" aria-label="Next day">›</button></div>
+    <div class="bar" style="justify-content:space-between">${who}${S.day !== TODAY() ? '<button class="btn sm" data-dd="0">Back to today</button>' : ''}</div>
+    <div class="mlistwrap" id="swipe">
+      ${overdue.length ? `<div class="msec over"><h3>Overdue <span class="acount">${overdue.length}</span></h3>${overdue.map(a => mRow(a)).join('')}</div>` : ''}
+      <div class="msec"><h3>${S.day === TODAY() ? 'Due today' : 'Due'} <span class="acount">${due.length}</span></h3>${due.map(a => mRow(a)).join('') || '<div class="empty">Nothing due. Swipe for other days.</div>'}</div>
+      <details class="msec nodate" ${S.nodateOpen ? 'open' : ''} id="nodate"><summary><h3>Needs a date <span class="acount">${nodate.length}</span></h3></summary>${nodate.map(a => mRow(a, true)).join('') || '<div class="empty">Every action has a date.</div>'}</details>
+    </div>
+    <button class="fab" data-add="" aria-label="Add action">+</button>`;
+}
+function mobileProjects() {
+  const ps = DB.projects;
+  if (!ps.find(p => String(p._row) === String(S.proj))) S.proj = ps.length ? ps[0]._row : null;
+  const sel = P(S.proj);
+  return `<div class="pm">
+    <nav class="pnav" aria-label="Projects">${ps.map(p => `<button data-psel="${p._row}" class="${String(p._row) === String(S.proj) ? 'on' : ''}" style="--pc:${esc(/^#[0-9a-f]{6}$/i.test(p.color) ? p.color : '#0D6770')}"><i></i><span>${esc(p.name)}</span></button>`).join('')}
+      <button class="padd" data-padd="1">+ New</button></nav>
+    <div class="ppane">${sel ? projectCard(sel) : '<div class="empty">No projects yet. Tap + New.</div>'}</div></div>`;
 }
 const P = row => DB.projects.find(p => String(p._row) === String(row));
 const debouncers = {};
@@ -536,6 +622,16 @@ async function deleteProject(p) {
 function bindAfter() {
   const mq = $('mq'); if (mq) mq.addEventListener('input', e => { S.mq = e.target.value; const p = e.target.selectionStart; render(); const n = $('mq'); n.focus(); n.setSelectionRange(p, p); });
   const wk = $('weekends'); if (wk) wk.addEventListener('change', e => { S.weekends = e.target.checked; try { localStorage.setItem('tm-weekends', S.weekends ? '1' : '0'); } catch (_) {} render(); });
+  const nd = $('nodate'); if (nd) nd.addEventListener('toggle', () => { S.nodateOpen = nd.open; });
+  const sw = $('swipe');
+  if (sw) {
+    let x0 = null, y0 = null;
+    sw.addEventListener('touchstart', e => { if (e.target.closest('textarea,input')) return; x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, { passive: true });
+    sw.addEventListener('touchend', e => {
+      if (x0 === null) return; const dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0; x0 = null;
+      if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) { const n = dx < 0 ? 1 : -1; S.day = skipWeekend(addDays(S.day, n), n); render(); const h = $('dayhead'); if (h) h.classList.add(n > 0 ? 'in-right' : 'in-left'); }
+    }, { passive: true });
+  }
   document.querySelectorAll('[data-drag]').forEach(c => c.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', c.dataset.drag); }));
   document.querySelectorAll('[data-day],[data-zone]').forEach(z => {
     z.addEventListener('dragover', e => { e.preventDefault(); z.classList.add('drop'); });
@@ -544,9 +640,12 @@ function bindAfter() {
   });
 }
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-tick],[data-del],[data-etitle],[data-meeting],[data-back],[data-mtab],[data-who],[data-wk],[data-add],[data-edit],[data-close],[data-savea],[data-ladd],[data-ldel],[data-idel],[data-pdel],[data-pdelok],[data-pdelno],[data-padd],[data-setup]');
+  const t = e.target.closest('[data-dd],[data-setday],[data-psel],[data-tick],[data-del],[data-etitle],[data-meeting],[data-back],[data-mtab],[data-who],[data-wk],[data-add],[data-edit],[data-close],[data-savea],[data-ladd],[data-ldel],[data-idel],[data-pdel],[data-pdelok],[data-pdelno],[data-padd],[data-setup]');
   if (!t) return; const ds = t.dataset;
   if (ds.setup) return setupScreen();
+  if (ds.dd !== undefined) { const n = +ds.dd; S.day = n === 0 ? TODAY() : skipWeekend(addDays(S.day, n), n); render(); return; }
+  if (ds.setday) { const a = aById(ds.setday); if (a) setDue(a, S.day); return; }
+  if (ds.psel) { S.proj = ds.psel; render(); return; }
   if (ds.tick) { const a = aById(ds.tick); if (a) setClosed(a, !done(a)); return; }
   if (ds.del) { const a = aById(ds.del); if (a) deleteAction(a); return; }
   if (ds.etitle) return startTitleEdit(t);
@@ -570,6 +669,7 @@ document.addEventListener('click', e => {
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') { layer.innerHTML = ''; return; }
   const t = e.target;
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && !t.closest('input,textarea,select,[contenteditable]')) { e.preventDefault(); undoLast(); return; }
   if (e.key === 'Enter' && t.matches('.mrow')) { location.hash = 'meeting-' + t.dataset.meeting; return; }
   if (e.key === 'Enter' && t.matches('.chip')) { const el = t.querySelector('[data-etitle]'); if (el) startTitleEdit(el); return; }
   if (e.key === 'Enter' && t.dataset.iadd !== undefined) {
@@ -597,6 +697,7 @@ document.addEventListener('input', e => {
 window.addEventListener('hashchange', () => { if (signedIn() && DB.sheetIds.Actions !== undefined) route(); });
 $('refresh').addEventListener('click', async () => { setStatus('saving', 'Refreshing…'); try { DB.files = null; await loadAll(); for (const k in mdCache) delete mdCache[k]; render(); } catch (e) { if (e instanceof AuthError) signInScreen('Your session expired. Sign in again.'); else setStatus('error', e.message); } });
 $('settings').addEventListener('click', () => setupScreen());
+$('undo').addEventListener('click', () => undoLast());
 window.addEventListener('unhandledrejection', e => { if (e.reason instanceof AuthError) { e.preventDefault(); signInScreen('Your session expired. Sign in again.'); } });
 
 start();
