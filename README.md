@@ -4,7 +4,7 @@ A small web app for meetings, actions and project planning. It runs entirely in 
 
 ## What it does
 
-- **Meetings**: every filed meeting, newest first. Opening one shows the summary, open points and decisions from the filed Markdown record, the cleaned transcript, and the filing notes (corrections log and Jargon Buster additions). The meeting's actions sit beside it, where you can close them or set due dates.
+- **Meetings**: every transcript in the `Meetings`, `Monologues` and `Daily Summaries` Drive folders (next to the folder that holds the Sheet), newest first. Records filed before the register existed are marked "Not in register": they open normally, but their actions aren't tracked until they are backfilled. Opening one shows the summary, open points and decisions from the filed Markdown record, the cleaned transcript, and the filing notes (corrections log and Jargon Buster additions). The meeting's actions sit beside it, where you can close them or set due dates.
 - **Actions**: a one-week calendar (weekends optional). Click an action to close it, click again to reopen. Actions without a date wait in the "Needs a date" tray below; drag one onto a day to date it. Overdue actions show in their own column for the current week.
 - **Projects**: one card per project, with free-text notes, checklists and that project's open actions. Notes and lists save to the Sheet as you type.
 
@@ -45,7 +45,9 @@ Open the app. It asks for three things, which are saved in that browser only:
 - **Register Sheet ID**: the long ID in the Sheet's URL, between `/d/` and `/edit`.
 - **Your name** exactly as it appears in the Sheet's owner column. It decides which actions are "Mine".
 
-Then sign in with Google and allow access to Sheets and Drive (read-only for Drive). Sign-in lasts about an hour; after that the app asks you to sign in again.
+Then sign in with Google and allow access to Sheets and Drive (read-only for Drive).
+
+**Staying signed in.** Google gives a browser-only app a one-hour access token and no refresh token. The app keeps the token in your browser (so new tabs and reloads don't ask again) and renews it on your first click once it is within 10 minutes of expiring. Google may flash its sign-in window briefly, but you shouldn't need to choose an account or approve anything again. If the browser blocks that window, the app shows a one-click "Sign in with Google" button.
 
 ## Run locally
 

@@ -40,9 +40,15 @@ function track(p) {
     });
 }
 
-/* ---------- Google sign-in (token in this tab only) ---------- */
-let token = null, tokenExp = 0, tokenClient = null, tokenWaiters = [];
-try { const t = JSON.parse(sessionStorage.getItem('tm-token') || 'null'); if (t && t.exp > Date.now() + 60000) { token = t.token; tokenExp = t.exp; } } catch (_) {}
+/* ---------- Google sign-in ----------
+ * Google gives a browser-only app a one-hour access token and no refresh token.
+ * To avoid signing in again every hour, the token is kept in this browser and
+ * renewed quietly on your next click once it is close to expiry (Google allows a
+ * renewal without the consent screen because you have already approved the app).
+ */
+let token = null, tokenExp = 0, tokenClient = null, tokenWaiters = [], renewing = null;
+try { const t = JSON.parse(localStorage.getItem('tm-token') || 'null'); if (t && t.exp > Date.now() + 60000) { token = t.token; tokenExp = t.exp; } } catch (_) {}
+const hint = () => { try { return localStorage.getItem('tm-hint') || ''; } catch (_) { return ''; } };
 function gisReady() {
   return new Promise(res => { const chk = () => (window.google && google.accounts && google.accounts.oauth2) ? res() : setTimeout(chk, 100); chk(); });
 }
@@ -53,20 +59,29 @@ async function initTokenClient() {
     callback: r => {
       if (r.error) { tokenWaiters.splice(0).forEach(w => w.rej(new Error(r.error_description || r.error))); return; }
       token = r.access_token; tokenExp = Date.now() + (r.expires_in - 60) * 1000;
-      try { sessionStorage.setItem('tm-token', JSON.stringify({ token, exp: tokenExp })); } catch (_) {}
+      try { localStorage.setItem('tm-token', JSON.stringify({ token, exp: tokenExp })); } catch (_) {}
       tokenWaiters.splice(0).forEach(w => w.res(token));
     },
     error_callback: e => tokenWaiters.splice(0).forEach(w => w.rej(new Error(e.message || e.type || 'Sign-in cancelled')))
   });
 }
 function signIn(prompt) {
-  return new Promise((res, rej) => { tokenWaiters.push({ res, rej }); tokenClient.requestAccessToken({ prompt }); });
+  return new Promise((res, rej) => { tokenWaiters.push({ res, rej }); tokenClient.requestAccessToken(Object.assign({ prompt }, hint() ? { login_hint: hint() } : {})); });
 }
 const signedIn = () => token && Date.now() < tokenExp;
+/* renew from inside a click or key press, so the browser allows Google's sign-in window */
+function renewOnGesture() {
+  if (!tokenClient || renewing || !hint()) return;
+  if (token && tokenExp - Date.now() > 10 * 60 * 1000) return;
+  renewing = signIn('').catch(() => null).finally(() => { renewing = null; });
+}
+document.addEventListener('pointerdown', renewOnGesture, true);
+document.addEventListener('keydown', renewOnGesture, true);
 
 /* ---------- Google APIs ---------- */
 class AuthError extends Error {}
 async function api(url, opts = {}) {
+  if (!signedIn() && renewing) await renewing;
   if (!signedIn()) throw new AuthError('Signed out');
   const r = await fetch(url, Object.assign({}, opts, { headers: Object.assign({ Authorization: 'Bearer ' + token }, opts.body ? { 'Content-Type': 'application/json' } : {}) }));
   if (r.status === 401) { token = null; throw new AuthError('Session expired'); }
@@ -82,7 +97,7 @@ const batchValues = data => api(`${SHEETS()}/values:batchUpdate`, { method: 'POS
 const TABS = ['Actions', 'Meetings', 'Decisions', 'Projects', 'History', 'Meta'];
 const ACTION_COLS = ['id', 'title', 'owner', 'for', 'project', 'raised_in', 'raised', 'due', 'due_note', 'status', 'closed_date', 'close_note'];
 const PROJECT_COLS = ['name', 'color', 'notes', 'lists'];
-let DB = { actions: [], meetings: [], decisions: [], projects: [], history: [], meta: {}, sheetIds: {} };
+let DB = { actions: [], meetings: [], decisions: [], projects: [], history: [], meta: {}, sheetIds: {}, files: null, allMeetings: [] };
 const mdCache = {};
 
 function toObjs(values) {
@@ -104,7 +119,43 @@ async function loadAll() {
   DB.projects = by.Projects.map(p => { let lists = []; try { lists = JSON.parse(p.lists || '[]'); } catch (_) {} return Object.assign(p, { lists: Array.isArray(lists) ? lists : [] }); });
   DB.meta = {}; by.Meta.forEach(r => { DB.meta[r.key] = { value: r.value, row: r._row }; });
   DB.sheetIds = {}; meta.sheets.forEach(s => { DB.sheetIds[s.properties.title] = s.properties.sheetId; });
+  if (!hint()) { try { const me = await api('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)'); localStorage.setItem('tm-hint', me.user.emailAddress); } catch (_) {} }
+  if (!DB.files) { try { DB.files = await listTranscriptFiles(); } catch (e) { console.error(e); DB.files = []; toast('Could not list the transcripts in Drive: ' + e.message); } }
+  mergeMeetings();
   setStatus('', 'Up to date');
+}
+
+/* Every transcript in the Drive folders next to the Sheet's folder, whether or not it is in the register.
+   Layout: Transcripts/ { Transcript System/ (this Sheet), Meetings/, Monologues/, Daily Summaries/ } */
+const DRIVE = 'https://www.googleapis.com/drive/v3/files';
+const FOLDER_TYPE = { meetings: 'meeting', monologues: 'monologue', 'daily summaries': 'debrief', 'daily summary': 'debrief' };
+async function driveList(q, fields) {
+  let out = [], pageToken = '';
+  do {
+    const r = await api(`${DRIVE}?q=${encodeURIComponent(q)}&fields=${encodeURIComponent('nextPageToken,files(' + fields + ')')}&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true${pageToken ? '&pageToken=' + encodeURIComponent(pageToken) : ''}`);
+    out = out.concat(r.files || []); pageToken = r.nextPageToken || '';
+  } while (pageToken);
+  return out;
+}
+async function listTranscriptFiles() {
+  const sheet = await api(`${DRIVE}/${encodeURIComponent(CFG.sheetId)}?fields=parents&supportsAllDrives=true`);
+  const systemFolder = (sheet.parents || [])[0]; if (!systemFolder) return [];
+  const sys = await api(`${DRIVE}/${encodeURIComponent(systemFolder)}?fields=parents&supportsAllDrives=true`);
+  const root = (sys.parents || [])[0]; if (!root) return [];
+  const folders = (await driveList(`'${root}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`, 'id,name'))
+    .filter(f => f.id !== systemFolder && FOLDER_TYPE[f.name.trim().toLowerCase()]);
+  if (!folders.length) return [];
+  const byId = {}; folders.forEach(f => { byId[f.id] = FOLDER_TYPE[f.name.trim().toLowerCase()]; });
+  const files = await driveList(`(${folders.map(f => `'${f.id}' in parents`).join(' or ')}) and trashed = false and name contains '.md'`, 'id,name,parents');
+  return files.filter(f => /\.md$/i.test(f.name)).map(f => Object.assign(f, { type: byId[(f.parents || []).find(p => byId[p])] || 'meeting' }));
+}
+function mergeMeetings() {
+  const known = new Set(DB.meetings.map(m => m.file_id).filter(Boolean));
+  const extra = (DB.files || []).filter(f => !known.has(f.id)).map(f => {
+    const mm = f.name.match(/^(\d{4}-\d{2}-\d{2})[_ -]*(.*?)\.md$/i);
+    return { id: 'f-' + f.id, unregistered: true, file_id: f.id, file_name: f.name, date: mm ? mm[1] : '', title: (mm ? mm[2] : f.name.replace(/\.md$/i, '')).replace(/_/g, ' ').trim(), type: f.type, series: '', attendees: '', projects: '', confidential: '' };
+  });
+  DB.allMeetings = DB.meetings.concat(extra);
 }
 const actionRow = a => ACTION_COLS.map(c => a[c] ?? '');
 const saveAction = a => putRow(`Actions!A${a._row}:L${a._row}`, actionRow(a));
@@ -124,7 +175,7 @@ async function nextId(key, prefix, width) {
 /* ---------- derived ---------- */
 const S = { tab: 'actions', meeting: null, mtab: 'notes', mq: '', week: monday(TODAY()), who: 'all', weekends: false };
 try { S.weekends = localStorage.getItem('tm-weekends') === '1'; } catch (_) {}
-const mById = id => DB.meetings.find(m => m.id === id);
+const mById = id => DB.allMeetings.find(m => m.id === id);
 const aById = id => DB.actions.find(a => a.id === id);
 const done = a => a.status === 'Closed';
 const meName = () => (CFG.me || '').trim().toLowerCase();
@@ -168,7 +219,7 @@ function setupScreen(msg) {
     const changedClient = CFG.clientId !== $('s-client').value.trim();
     CFG = { clientId: $('s-client').value.trim(), sheetId: $('s-sheet').value.trim(), me: $('s-me').value.trim() };
     saveCfg(CFG);
-    if (changedClient) { token = null; try { sessionStorage.removeItem('tm-token'); } catch (_) {} location.reload(); } else start();
+    if (changedClient) { token = null; try { localStorage.removeItem('tm-token'); } catch (_) {} location.reload(); } else start();
   });
   const c = $('s-cancel'); if (c) c.addEventListener('click', () => start());
 }
@@ -202,7 +253,7 @@ async function start() {
 /* ---------- meetings ---------- */
 function meetingsIndex() {
   const q = S.mq.toLowerCase();
-  const list = [...DB.meetings].filter(m => !q || [m.title, m.series, m.attendees, m.projects, m.type].join(' ').toLowerCase().includes(q)).sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.id.localeCompare(a.id));
+  const list = [...DB.allMeetings].filter(m => !q || [m.title, m.series, m.attendees, m.projects, m.type, m.file_name].join(' ').toLowerCase().includes(q)).sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.id.localeCompare(a.id));
   let html = '', cur = '';
   list.forEach(m => {
     const mon = isDate(m.date) ? D(m.date).toLocaleDateString('en-AU', { month: 'long', year: 'numeric' }) : 'Undated';
@@ -211,10 +262,10 @@ function meetingsIndex() {
     html += `<div class="mrow" data-meeting="${esc(m.id)}" tabindex="0" role="link">
       <div class="mdate"><b>${isDate(m.date) ? D(m.date).getDate() : '–'}</b><span>${isDate(m.date) ? D(m.date).toLocaleDateString('en-AU', { weekday: 'short' }) : ''}</span></div>
       <div style="min-width:0"><div class="mtitle">${esc(m.title)} ${m.confidential === 'TRUE' ? '<span class="lock">Confidential</span>' : ''}</div><div class="msum">${esc(m.series)}${m.attendees ? ' · ' + esc(m.attendees.split(';').map(s => s.trim()).filter(s => s.toLowerCase() !== meName()).join(', ')) : ''}</div></div>
-      <div class="mstats"><span class="tag">${esc(m.type)}</span><span class="acount ${open ? 'has' : ''}">${open} open / ${acts.length} actions</span></div></div>`;
+      <div class="mstats"><span class="tag">${esc(m.type)}</span>${m.unregistered ? '<span class="acount" title="Filed before the register existed; its actions are not tracked yet">Not in register</span>' : `<span class="acount ${open ? 'has' : ''}">${open} open / ${acts.length} actions</span>`}</div></div>`;
   });
   if (cur) html += '</div>';
-  return `<div class="head"><div><h1>Meetings</h1><p>${DB.meetings.length} filed records, newest first</p></div></div>
+  return `<div class="head"><div><h1>Meetings</h1><p>${DB.allMeetings.length} filed records, newest first. ${DB.meetings.length} are in the register; the rest were filed before it existed.</p></div></div>
   <div class="bar"><input type="search" id="mq" placeholder="Search titles, series, people, projects" value="${esc(S.mq)}"></div>
   <div>${html || '<div class="panel"><div class="body empty">No meetings match.</div></div>'}</div>`;
 }
@@ -245,16 +296,18 @@ async function meetingPage() {
   const decs = DB.decisions.filter(d => d.meeting === m.id);
   const segBtn = (k, l) => `<button data-mtab="${k}" class="${S.mtab === k ? 'on' : ''}">${l}</button>`;
   view.innerHTML = `<button class="btn sm" data-back="1" style="align-self:flex-start">← All meetings</button>
-  <div class="mhead"><span class="id">${esc(m.id)}</span><h1>${esc(m.title)} ${m.confidential === 'TRUE' ? '<span class="lock">Confidential</span>' : ''}</h1>
-    <div class="mmeta"><span>${esc(fmtL(m.date))}</span><span>${esc(m.type)} · ${esc(m.series)}</span>${m.projects ? `<span>${esc(m.projects)}</span>` : ''}</div></div>
+  <div class="mhead"><span class="id">${m.unregistered ? 'Not in register' : esc(m.id)}</span><h1 id="mtitle">${esc(m.title)} ${m.confidential === 'TRUE' ? '<span class="lock">Confidential</span>' : ''}</h1>
+    <div class="mmeta"><span>${esc(fmtL(m.date))}</span><span>${esc(m.type)}${m.series ? ' · ' + esc(m.series) : ''}</span>${m.projects ? `<span>${esc(m.projects)}</span>` : ''}</div></div>
   <div class="cols">
     <section class="panel"><header><div class="seg">${segBtn('notes', 'Notes')}${segBtn('transcript', 'Transcript')}${segBtn('filing', 'Filing notes')}</div>
       ${m.file_id ? `<a class="id" href="https://drive.google.com/file/d/${encodeURIComponent(m.file_id)}/view" target="_blank" rel="noopener">Open in Drive</a>` : ''}</header>
       <div class="doc" id="mdoc"><div class="loading">Loading the transcript from Drive…</div></div></section>
     <div class="side">
-      <section class="panel"><header><h2>Actions</h2><button class="btn sm" data-add="${esc(m.id)}">Add action</button></header><div class="body">${acts.map(actionItem).join('') || '<div class="empty">No actions from this meeting.</div>'}</div></section>
+      ${m.unregistered
+        ? '<section class="panel"><header><h2>Actions</h2></header><div class="body"><p style="margin:0;color:var(--muted)">This record was filed before the register existed, so its actions aren\'t tracked here yet. The actions table as written at the meeting is in the notes. To track them, ask Claude to backfill this record into the register.</p></div></section>'
+        : `<section class="panel"><header><h2>Actions</h2><button class="btn sm" data-add="${esc(m.id)}">Add action</button></header><div class="body">${acts.map(actionItem).join('') || '<div class="empty">No actions from this meeting.</div>'}</div></section>`}
       ${decs.length ? `<section class="panel"><header><h2>Decisions</h2></header><div class="body">${decs.map(d => `<div class="dec"><span class="id">${esc(d.id)}</span><span>${esc(d.text)}${d.status === 'Superseded' ? ` <span class="tag">Superseded${d.superseded_by ? ' by ' + esc(d.superseded_by) : ''}</span>` : ''}</span></div>`).join('')}</div></section>` : ''}
-      <section class="panel"><header><h2>Attendees</h2></header><div class="body">${esc((m.attendees || '').split(';').map(s => s.trim()).filter(Boolean).join(', ')) || '—'}</div></section>
+      <section class="panel"><header><h2>Attendees</h2></header><div class="body" id="matt">${esc((m.attendees || '').split(';').map(s => s.trim()).filter(Boolean).join(', ')) || '—'}</div></section>
     </div>
   </div>`;
   bindAfter();
@@ -268,9 +321,16 @@ async function meetingPage() {
   }
   if (S.meeting !== m.id) return;
   const p = splitMd(mdCache[m.file_id]);
+  if (m.unregistered) {
+    const h1 = (p.head.match(/^#\s+(.+)$/m) || [])[1];
+    if (h1) $('mtitle').textContent = h1.trim();
+    if (p.meta.Attendees) $('matt').innerHTML = mdHtml(p.meta.Attendees);
+  }
   let html = '';
   if (S.mtab === 'notes') {
-    const summary = stripSub(secFind(p.sec, 'Summary'), ['actions', 'updates to existing actions', 'decisions']);
+    let summary = secFind(p.sec, 'Summary');
+    if (!summary) summary = Object.keys(p.sec).filter(k => !/^(transcript|corrections log|jargon buster)/i.test(k)).map(k => '### ' + k + '\n' + p.sec[k]).join('\n');
+    if (!m.unregistered) summary = stripSub(summary, ['actions', 'updates to existing actions', 'decisions']);
     const metaRows = ['Time / duration', 'Format', 'Context'].filter(k => p.meta[k]).map(k => `<dt>${esc(k)}</dt><dd>${mdHtml(p.meta[k]).replace(/^<p>|<\/p>\s*$/g, '')}</dd>`).join('');
     html = `${p.meta['Index summary'] ? `<p class="lede">${esc(p.meta['Index summary'])}</p>` : ''}
       ${metaRows ? `<dl class="metaline" style="margin:14px 0">${metaRows}</dl>` : ''}
@@ -495,7 +555,7 @@ document.addEventListener('input', e => {
   if (ds.itext) { const [r, l, i] = ds.itext.split(':'); const p = P(r); p.lists[+l].items[+i][0] = t.value; saveProjectSoon(p); return; }
 });
 window.addEventListener('hashchange', () => { if (signedIn() && DB.sheetIds.Actions !== undefined) route(); });
-$('refresh').addEventListener('click', async () => { setStatus('saving', 'Refreshing…'); try { await loadAll(); for (const k in mdCache) delete mdCache[k]; render(); } catch (e) { if (e instanceof AuthError) signInScreen('Your session expired. Sign in again.'); else setStatus('error', e.message); } });
+$('refresh').addEventListener('click', async () => { setStatus('saving', 'Refreshing…'); try { DB.files = null; await loadAll(); for (const k in mdCache) delete mdCache[k]; render(); } catch (e) { if (e instanceof AuthError) signInScreen('Your session expired. Sign in again.'); else setStatus('error', e.message); } });
 $('settings').addEventListener('click', () => setupScreen());
 window.addEventListener('unhandledrejection', e => { if (e.reason instanceof AuthError) { e.preventDefault(); signInScreen('Your session expired. Sign in again.'); } });
 
