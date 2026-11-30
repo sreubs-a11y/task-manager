@@ -26,7 +26,13 @@ const monday = s => { const x = D(s); x.setDate(x.getDate() - (x.getDay() + 6) %
 const isDate = s => /^\d{4}-\d{2}-\d{2}$/.test(s || '');
 const view = $('view'), layer = $('layer');
 let tt;
-function toast(m) { clearTimeout(tt); let el = document.querySelector('.toast'); if (!el) { el = document.createElement('div'); el.className = 'toast'; el.setAttribute('role', 'status'); document.body.appendChild(el); } el.textContent = m; tt = setTimeout(() => el.remove(), 2400); }
+function toast(m, undo) {
+  clearTimeout(tt); let el = document.querySelector('.toast');
+  if (!el) { el = document.createElement('div'); el.className = 'toast'; el.setAttribute('role', 'status'); document.body.appendChild(el); }
+  el.textContent = m;
+  if (undo) { const b = document.createElement('button'); b.className = 'undo'; b.textContent = 'Undo'; b.addEventListener('click', () => { el.remove(); undo(); }); el.appendChild(b); }
+  tt = setTimeout(() => el.remove(), undo ? 7000 : 2400);
+}
 let pending = 0;
 function setStatus(kind, text) { const el = $('status'); el.className = 'status ' + (kind || ''); el.textContent = text || ''; }
 function track(p) {
@@ -95,7 +101,7 @@ const batchValues = data => api(`${SHEETS()}/values:batchUpdate`, { method: 'POS
 
 /* ---------- data ---------- */
 const TABS = ['Actions', 'Meetings', 'Decisions', 'Projects', 'History', 'Meta'];
-const ACTION_COLS = ['id', 'title', 'owner', 'for', 'project', 'raised_in', 'raised', 'due', 'due_note', 'status', 'closed_date', 'close_note'];
+const ACTION_COLS = ['id', 'title', 'owner', 'for', 'project', 'raised_in', 'raised', 'due', 'due_note', 'status', 'closed_date', 'close_note', 'deleted'];
 const PROJECT_COLS = ['name', 'color', 'notes', 'lists'];
 let DB = { actions: [], meetings: [], decisions: [], projects: [], history: [], meta: {}, sheetIds: {}, files: null, allMeetings: [] };
 const mdCache = {};
@@ -112,7 +118,7 @@ async function loadAll() {
     api(`${SHEETS()}?fields=sheets.properties(sheetId,title)`)
   ]);
   const by = {}; vals.valueRanges.forEach((vr, i) => { by[TABS[i]] = toObjs(vr.values); });
-  DB.actions = by.Actions.map(a => Object.assign(a, { status: a.status === 'Closed' ? 'Closed' : 'Open' }));
+  DB.actions = by.Actions.filter(a => String(a.deleted).toUpperCase() !== 'TRUE').map(a => Object.assign(a, { status: a.status === 'Closed' ? 'Closed' : 'Open' }));
   DB.meetings = by.Meetings;
   DB.decisions = by.Decisions;
   DB.history = by.History;
@@ -158,7 +164,7 @@ function mergeMeetings() {
   DB.allMeetings = DB.meetings.concat(extra);
 }
 const actionRow = a => ACTION_COLS.map(c => a[c] ?? '');
-const saveAction = a => putRow(`Actions!A${a._row}:L${a._row}`, actionRow(a));
+const saveAction = a => putRow(`Actions!A${a._row}:M${a._row}`, actionRow(a));
 const logHistory = (id, event, evidence, meeting) => appendRows('History', [[TODAY(), id, event, meeting || 'manual', evidence || 'Task Manager']]);
 const projectRow = p => [p.name, p.color, p.notes, JSON.stringify(p.lists)];
 const saveProject = p => putRow(`Projects!A${p._row}:D${p._row}`, projectRow(p));
@@ -284,7 +290,7 @@ function stripSub(body, names) {
 }
 function actionItem(a) {
   return `<div class="arow ${done(a) ? 'done' : ''}">
-    <div class="line1"><input type="checkbox" class="chk" data-done="${esc(a.id)}" ${done(a) ? 'checked' : ''} aria-label="Closed"><span class="title" data-edit="${esc(a.id)}">${esc(a.title)}</span><span class="id">${esc(a.id)}</span></div>
+    <div class="line1"><input type="checkbox" class="chk" data-done="${esc(a.id)}" ${done(a) ? 'checked' : ''} aria-label="Complete"><span class="title" data-etitle="${esc(a.id)}" title="Click to edit">${esc(a.title)}</span><span class="id">${esc(a.id)}</span><button class="cbtn del" data-del="${esc(a.id)}" aria-label="Delete ${esc(a.id)}" title="Delete">✕</button></div>
     <div class="line2"><span class="who ${isMine(a) ? 'mine' : 'other'}"><i></i>${esc(shortName(a.owner))}</span>
       <input type="date" data-due="${esc(a.id)}" value="${isDate(a.due) ? a.due : ''}" aria-label="Due date">
       ${!isDate(a.due) && a.due_note ? `<span class="duenote">said “${esc(a.due_note)}”</span>` : ''}</div></div>`;
@@ -347,14 +353,17 @@ async function meetingPage() {
 /* ---------- actions ---------- */
 function chip(a, mode) {
   const cal = mode === 'cal';
-  return `<div class="chip ${isMine(a) ? 'mine' : 'other'} ${done(a) ? 'done' : ''} ${late(a) ? 'late' : ''}" draggable="true" data-drag="${esc(a.id)}" ${cal ? `data-toggle="${esc(a.id)}"` : `data-edit="${esc(a.id)}"`} tabindex="0" role="button" title="${cal ? (done(a) ? 'Click to reopen' : 'Click to close') : 'Drag onto a day, or click to edit'}"><span class="ct">${done(a) ? '✓ ' : ''}${esc(a.title)}</span><small>${esc(shortName(a.owner))}${a.project ? ' · ' + esc(a.project) : ''}</small><button class="ced" data-edit="${esc(a.id)}" aria-label="Edit ${esc(a.id)}" title="Edit">✎</button></div>`;
+  return `<div class="chip ${isMine(a) ? 'mine' : 'other'} ${done(a) ? 'done' : ''} ${late(a) ? 'late' : ''}" draggable="true" data-drag="${esc(a.id)}" data-chip="${esc(a.id)}" tabindex="0">
+    <button class="tick" data-tick="${esc(a.id)}" aria-label="${done(a) ? 'Reopen' : 'Mark complete'}" title="${done(a) ? 'Reopen' : 'Mark complete'}">✓</button>
+    <div class="cbody"><span class="ct" data-etitle="${esc(a.id)}" title="Click to edit">${esc(a.title)}</span><small>${esc(shortName(a.owner))}${a.project ? ' · ' + esc(a.project) : ''}</small></div>
+    <span class="cact"><button class="cbtn" data-edit="${esc(a.id)}" aria-label="Edit details of ${esc(a.id)}" title="Owner, date, project">✎</button><button class="cbtn del" data-del="${esc(a.id)}" aria-label="Delete ${esc(a.id)}" title="Delete">✕</button></span></div>`;
 }
 function actionsPage() {
   const who = `<div class="seg"><button data-who="all" class="${S.who === 'all' ? 'on' : ''}">Everyone</button><button data-who="mine" class="${S.who === 'mine' ? 'on' : ''}">Mine</button><button data-who="others" class="${S.who === 'others' ? 'on' : ''}">Others</button></div>`;
   const vis = DB.actions.filter(whoOk);
   const nodate = vis.filter(a => !done(a) && !isDate(a.due));
   const open = DB.actions.filter(a => !done(a)).length;
-  return `<div class="head"><div><h1>Actions</h1><p>${open} open. Click an action on the calendar to close it; click again to reopen.</p></div><div class="bar">${who}<button class="btn pri" data-add="">Add action</button></div></div>
+  return `<div class="head"><div><h1>Actions</h1><p>${open} open. Tick to complete, click the text to edit it, ✕ to delete.</p></div><div class="bar">${who}<button class="btn pri" data-add="">Add action</button></div></div>
   ${weekView()}
   <section class="panel tray" data-zone="nodate">
     <header><h2>Needs a date</h2><span class="id">${nodate.length ? nodate.length + ' · drag onto a day' : ''}</span></header>
@@ -393,6 +402,35 @@ function setDue(a, due) {
   a.due = due || '';
   render(); toast(due ? `${a.id} due ${fmt(due)}` : `${a.id} date cleared`);
   track(Promise.all([saveAction(a), logHistory(a.id, `Due: ${was || 'none'} → ${due || 'none'}`)]));
+}
+function deleteAction(a) {
+  const i = DB.actions.indexOf(a); if (i < 0) return;
+  DB.actions.splice(i, 1); a.deleted = 'TRUE';
+  render();
+  track(Promise.all([saveAction(a), logHistory(a.id, 'Deleted')]));
+  toast(`Deleted: ${a.title}`, () => {
+    a.deleted = ''; DB.actions.splice(Math.min(i, DB.actions.length), 0, a); render(); toast('Restored');
+    track(Promise.all([saveAction(a), logHistory(a.id, 'Restored (undo delete)')]));
+  });
+}
+function startTitleEdit(el) {
+  const a = aById(el.dataset.etitle); if (!a || el.querySelector('textarea')) return;
+  const chipEl = el.closest('.chip'); if (chipEl) chipEl.draggable = false;
+  const ta = document.createElement('textarea'); ta.className = 'cedit'; ta.value = a.title; ta.rows = 2; ta.setAttribute('aria-label', 'Action text');
+  el.replaceWith(ta); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+  const fit = () => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; }; fit(); ta.addEventListener('input', fit);
+  let finished = false;
+  const finish = save => {
+    if (finished) return; finished = true;
+    const v = ta.value.replace(/\s+/g, ' ').trim();
+    if (save && v && v !== a.title) {
+      const was = a.title; a.title = v; render(); toast('Saved');
+      track(Promise.all([saveAction(a), logHistory(a.id, `Title: ${was} → ${v}`)]));
+    } else render();
+  };
+  ta.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); finish(true); } else if (e.key === 'Escape') { e.stopPropagation(); finish(false); } });
+  ta.addEventListener('blur', () => finish(true));
+  ['click', 'pointerdown', 'mousedown'].forEach(t => ta.addEventListener(t, e => e.stopPropagation()));
 }
 function editAction(id, meetingForNew) {
   const isNew = !id;
@@ -436,7 +474,7 @@ async function submitAction(id) {
   setStatus('saving', 'Saving…');
   try {
     const nid = await nextId('next_action', 'A-', 4);
-    const a = Object.assign({ id: nid, raised: TODAY(), due_note: '', closed_date: v.status === 'Closed' ? TODAY() : '', close_note: v.status === 'Closed' ? 'Closed in Task Manager' : '' }, v);
+    const a = Object.assign({ id: nid, raised: TODAY(), due_note: '', deleted: '', closed_date: v.status === 'Closed' ? TODAY() : '', close_note: v.status === 'Closed' ? 'Closed in Task Manager' : '' }, v);
     await appendRows('Actions', [actionRow(a)]);
     await logHistory(nid, 'Raised (added in Task Manager)', '', v.raised_in || 'manual');
     await loadAll(); render(); toast(`${nid} added`);
@@ -506,10 +544,12 @@ function bindAfter() {
   });
 }
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-toggle],[data-meeting],[data-back],[data-mtab],[data-who],[data-wk],[data-add],[data-edit],[data-close],[data-savea],[data-ladd],[data-ldel],[data-idel],[data-pdel],[data-pdelok],[data-pdelno],[data-padd],[data-setup]');
+  const t = e.target.closest('[data-tick],[data-del],[data-etitle],[data-meeting],[data-back],[data-mtab],[data-who],[data-wk],[data-add],[data-edit],[data-close],[data-savea],[data-ladd],[data-ldel],[data-idel],[data-pdel],[data-pdelok],[data-pdelno],[data-padd],[data-setup]');
   if (!t) return; const ds = t.dataset;
   if (ds.setup) return setupScreen();
-  if (ds.toggle) { const a = aById(ds.toggle); if (a) setClosed(a, !done(a)); return; }
+  if (ds.tick) { const a = aById(ds.tick); if (a) setClosed(a, !done(a)); return; }
+  if (ds.del) { const a = aById(ds.del); if (a) deleteAction(a); return; }
+  if (ds.etitle) return startTitleEdit(t);
   if (ds.meeting) { layer.innerHTML = ''; location.hash = 'meeting-' + ds.meeting; return; }
   if (ds.back) { location.hash = 'meetings'; return; }
   if (ds.mtab) { S.mtab = ds.mtab; meetingPage(); return; }
@@ -531,7 +571,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape') { layer.innerHTML = ''; return; }
   const t = e.target;
   if (e.key === 'Enter' && t.matches('.mrow')) { location.hash = 'meeting-' + t.dataset.meeting; return; }
-  if (e.key === 'Enter' && t.matches('.chip')) { if (t.dataset.toggle) { const a = aById(t.dataset.toggle); if (a) setClosed(a, !done(a)); } else editAction(t.dataset.edit); return; }
+  if (e.key === 'Enter' && t.matches('.chip')) { const el = t.querySelector('[data-etitle]'); if (el) startTitleEdit(el); return; }
   if (e.key === 'Enter' && t.dataset.iadd !== undefined) {
     const v = t.value.trim(); if (!v) return; const [r, l] = t.dataset.iadd.split(':'); const p = P(r);
     p.lists[+l].items = p.lists[+l].items || []; p.lists[+l].items.push([v, false]); render(); track(saveProject(p));

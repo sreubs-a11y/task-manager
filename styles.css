@@ -129,9 +129,6 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
 .chip.done .ct{text-decoration:line-through}
 .chip .ct{padding-right:20px}
 .chip:hover{filter:brightness(.97)}
-.ced{position:absolute;top:3px;right:3px;opacity:0;border:1px solid var(--line);background:var(--surface);border-radius:3px;font-size:.72rem;padding:0 5px;line-height:1.5}
-.chip:hover .ced,.chip:focus-within .ced{opacity:1}
-@media (hover:none){.ced{opacity:1}}
 .day.over header{background:var(--bad-soft)}
 .day.over header span{color:var(--bad);font-weight:600}
 .traybody{display:flex;flex-wrap:wrap;gap:6px;padding:10px 12px}
@@ -244,3 +241,26 @@ body{font-size:14px}
 .metaline dt{color:var(--muted)}.metaline dd{margin:0}
 .loading{color:var(--muted);padding:24px 0}
 @media (max-width:720px){.metaline{grid-template-columns:minmax(0,1fr)}.metaline dt{margin-top:6px}}
+
+/* chip controls: tick, inline edit, edit/delete */
+.chip{flex-direction:row;align-items:flex-start;gap:7px;cursor:grab}
+.chip .cbody{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.chip .ct{padding-right:0;cursor:text}
+.chip .ct:hover{text-decoration:underline;text-decoration-color:var(--muted);text-underline-offset:2px}
+.chip.done .ct{text-decoration:line-through}
+.tick{flex:none;width:17px;height:17px;margin-top:1px;border-radius:50%;border:1.5px solid var(--muted);background:var(--surface);color:transparent;font-size:10px;line-height:1;padding:0;display:grid;place-items:center;cursor:pointer}
+.tick:hover{border-color:var(--good);color:var(--good)}
+.chip.done .tick{background:var(--good);border-color:var(--good);color:#fff}
+.cact{position:absolute;top:3px;right:3px;display:flex;gap:2px;opacity:0;transition:opacity .12s}
+.chip:hover .cact,.chip:focus-within .cact{opacity:1}
+@media (hover:none){.cact{opacity:1}}
+.cbtn{border:1px solid var(--line);background:var(--surface);border-radius:3px;font-size:.72rem;line-height:1.5;padding:0 5px;color:var(--muted);cursor:pointer}
+.cbtn:hover{color:var(--accent);border-color:var(--accent)}
+.cbtn.del:hover{color:var(--bad);border-color:var(--bad)}
+.arow .cbtn.del{opacity:0;align-self:flex-start}
+.arow:hover .cbtn.del,.arow:focus-within .cbtn.del{opacity:1}
+@media (hover:none){.arow .cbtn.del{opacity:1}}
+.arow .title{cursor:text}
+textarea.cedit{width:100%;font:inherit;font-size:inherit;line-height:1.35;padding:3px 5px;resize:none;border:1px solid var(--accent);border-radius:4px;background:var(--surface);color:var(--ink);min-height:2.2em;overflow:hidden}
+.toast{display:flex;align-items:center;gap:14px}
+.toast .undo{background:none;border:1px solid currentColor;color:inherit;border-radius:4px;padding:2px 10px;font-weight:600;cursor:pointer}
