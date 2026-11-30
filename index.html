@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Task Manager</title>
+<meta name="robots" content="noindex,nofollow">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="top"><div class="top-in">
+  <span class="brand">Task Manager</span>
+  <nav class="tabs" id="tabs"></nav>
+  <span class="status" id="status" role="status"></span>
+  <button class="iconbtn" id="refresh" hidden title="Reload from the Sheet">Refresh</button>
+  <button class="iconbtn" id="settings" hidden title="Settings">Settings</button>
+</div></div>
+<main class="page" id="view"><div class="loading">Loading…</div></main>
+<div id="layer"></div>
+
+<script src="vendor/marked.min.js"></script>
+<script src="vendor/purify.min.js"></script>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<script src="app.js"></script>
+</body>
+</html>

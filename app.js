@@ -1,0 +1,503 @@
+/* Task Manager
+ * Static app (GitHub Pages). Signs in with Google in the browser and reads/writes
+ * the "Close-Out Register" Google Sheet and the filed transcripts in Google Drive
+ * directly through Google's APIs. No server, no secrets in this file.
+ */
+(function () {
+'use strict';
+
+/* ---------- config (kept in this browser only) ---------- */
+const SCOPES = 'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.readonly';
+const CFG_KEY = 'tm-config';
+function loadCfg() { try { return JSON.parse(localStorage.getItem(CFG_KEY) || '{}'); } catch (_) { return {}; } }
+function saveCfg(c) { try { localStorage.setItem(CFG_KEY, JSON.stringify(c)); } catch (_) {} }
+let CFG = Object.assign({ clientId: '', sheetId: '', me: '' }, (window.TM_DEFAULTS || {}), loadCfg());
+
+/* ---------- helpers ---------- */
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const D = s => new Date(s + 'T00:00:00');
+const iso = dt => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+const TODAY = () => iso(new Date());
+const addDays = (s, n) => { const x = D(s); x.setDate(x.getDate() + n); return iso(x); };
+const fmt = s => s ? D(s).toLocaleDateString('en-AU', { day: 'numeric', month: 'short' }) : '';
+const fmtL = s => s ? D(s).toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) : '';
+const monday = s => { const x = D(s); x.setDate(x.getDate() - (x.getDay() + 6) % 7); return iso(x); };
+const isDate = s => /^\d{4}-\d{2}-\d{2}$/.test(s || '');
+const view = $('view'), layer = $('layer');
+let tt;
+function toast(m) { clearTimeout(tt); let el = document.querySelector('.toast'); if (!el) { el = document.createElement('div'); el.className = 'toast'; el.setAttribute('role', 'status'); document.body.appendChild(el); } el.textContent = m; tt = setTimeout(() => el.remove(), 2400); }
+let pending = 0;
+function setStatus(kind, text) { const el = $('status'); el.className = 'status ' + (kind || ''); el.textContent = text || ''; }
+function track(p) {
+  pending++; setStatus('saving', 'Saving…');
+  return p.then(r => { if (--pending === 0) setStatus('', 'Saved'); return r; })
+    .catch(e => {
+      pending--;
+      if (e instanceof AuthError) { signInScreen('Your session expired, so the last change was not saved. Sign in again.'); return; }
+      setStatus('error', 'Not saved'); toast('Could not save: ' + e.message + '. Reloading from the Sheet.'); console.error(e);
+      loadAll().then(render).catch(() => {});
+    });
+}
+
+/* ---------- Google sign-in (token in this tab only) ---------- */
+let token = null, tokenExp = 0, tokenClient = null, tokenWaiters = [];
+try { const t = JSON.parse(sessionStorage.getItem('tm-token') || 'null'); if (t && t.exp > Date.now() + 60000) { token = t.token; tokenExp = t.exp; } } catch (_) {}
+function gisReady() {
+  return new Promise(res => { const chk = () => (window.google && google.accounts && google.accounts.oauth2) ? res() : setTimeout(chk, 100); chk(); });
+}
+async function initTokenClient() {
+  await gisReady();
+  tokenClient = google.accounts.oauth2.initTokenClient({
+    client_id: CFG.clientId, scope: SCOPES,
+    callback: r => {
+      if (r.error) { tokenWaiters.splice(0).forEach(w => w.rej(new Error(r.error_description || r.error))); return; }
+      token = r.access_token; tokenExp = Date.now() + (r.expires_in - 60) * 1000;
+      try { sessionStorage.setItem('tm-token', JSON.stringify({ token, exp: tokenExp })); } catch (_) {}
+      tokenWaiters.splice(0).forEach(w => w.res(token));
+    },
+    error_callback: e => tokenWaiters.splice(0).forEach(w => w.rej(new Error(e.message || e.type || 'Sign-in cancelled')))
+  });
+}
+function signIn(prompt) {
+  return new Promise((res, rej) => { tokenWaiters.push({ res, rej }); tokenClient.requestAccessToken({ prompt }); });
+}
+const signedIn = () => token && Date.now() < tokenExp;
+
+/* ---------- Google APIs ---------- */
+class AuthError extends Error {}
+async function api(url, opts = {}) {
+  if (!signedIn()) throw new AuthError('Signed out');
+  const r = await fetch(url, Object.assign({}, opts, { headers: Object.assign({ Authorization: 'Bearer ' + token }, opts.body ? { 'Content-Type': 'application/json' } : {}) }));
+  if (r.status === 401) { token = null; throw new AuthError('Session expired'); }
+  if (!r.ok) { let msg = r.status + ''; try { msg = (await r.json()).error.message; } catch (_) {} throw new Error(msg); }
+  return (r.headers.get('content-type') || '').includes('json') ? r.json() : r.text();
+}
+const SHEETS = () => `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(CFG.sheetId)}`;
+const putRow = (range, row) => api(`${SHEETS()}/values/${encodeURIComponent(range)}?valueInputOption=RAW`, { method: 'PUT', body: JSON.stringify({ values: [row] }) });
+const appendRows = (tab, rows) => api(`${SHEETS()}/values/${encodeURIComponent(tab + '!A1')}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, { method: 'POST', body: JSON.stringify({ values: rows }) });
+const batchValues = data => api(`${SHEETS()}/values:batchUpdate`, { method: 'POST', body: JSON.stringify({ valueInputOption: 'RAW', data }) });
+
+/* ---------- data ---------- */
+const TABS = ['Actions', 'Meetings', 'Decisions', 'Projects', 'History', 'Meta'];
+const ACTION_COLS = ['id', 'title', 'owner', 'for', 'project', 'raised_in', 'raised', 'due', 'due_note', 'status', 'closed_date', 'close_note'];
+const PROJECT_COLS = ['name', 'color', 'notes', 'lists'];
+let DB = { actions: [], meetings: [], decisions: [], projects: [], history: [], meta: {}, sheetIds: {} };
+const mdCache = {};
+
+function toObjs(values) {
+  if (!values || !values.length) return [];
+  const head = values[0].map(h => String(h).trim().toLowerCase());
+  return values.slice(1).map((r, i) => { const o = { _row: i + 2 }; head.forEach((h, j) => { o[h] = r[j] == null ? '' : String(r[j]); }); return o; }).filter(o => Object.keys(o).some(k => k !== '_row' && o[k] !== ''));
+}
+async function loadAll() {
+  const q = TABS.map(t => 'ranges=' + encodeURIComponent(t)).join('&');
+  const [vals, meta] = await Promise.all([
+    api(`${SHEETS()}/values:batchGet?${q}&valueRenderOption=FORMATTED_VALUE`),
+    api(`${SHEETS()}?fields=sheets.properties(sheetId,title)`)
+  ]);
+  const by = {}; vals.valueRanges.forEach((vr, i) => { by[TABS[i]] = toObjs(vr.values); });
+  DB.actions = by.Actions.map(a => Object.assign(a, { status: a.status === 'Closed' ? 'Closed' : 'Open' }));
+  DB.meetings = by.Meetings;
+  DB.decisions = by.Decisions;
+  DB.history = by.History;
+  DB.projects = by.Projects.map(p => { let lists = []; try { lists = JSON.parse(p.lists || '[]'); } catch (_) {} return Object.assign(p, { lists: Array.isArray(lists) ? lists : [] }); });
+  DB.meta = {}; by.Meta.forEach(r => { DB.meta[r.key] = { value: r.value, row: r._row }; });
+  DB.sheetIds = {}; meta.sheets.forEach(s => { DB.sheetIds[s.properties.title] = s.properties.sheetId; });
+  setStatus('', 'Up to date');
+}
+const actionRow = a => ACTION_COLS.map(c => a[c] ?? '');
+const saveAction = a => putRow(`Actions!A${a._row}:L${a._row}`, actionRow(a));
+const logHistory = (id, event, evidence, meeting) => appendRows('History', [[TODAY(), id, event, meeting || 'manual', evidence || 'Task Manager']]);
+const projectRow = p => [p.name, p.color, p.notes, JSON.stringify(p.lists)];
+const saveProject = p => putRow(`Projects!A${p._row}:D${p._row}`, projectRow(p));
+
+async function nextId(key, prefix, width) {
+  const r = await api(`${SHEETS()}/values/Meta!A:B?valueRenderOption=UNFORMATTED_VALUE`);
+  const rows = r.values || []; const idx = rows.findIndex(x => x[0] === key);
+  if (idx < 1) throw new Error(`Meta tab has no ${key} row`);
+  const n = parseInt(rows[idx][1], 10) || 1;
+  await putRow(`Meta!B${idx + 1}`, [n + 1]);
+  return prefix + String(n).padStart(width, '0');
+}
+
+/* ---------- derived ---------- */
+const S = { tab: 'actions', meeting: null, mtab: 'notes', mq: '', week: monday(TODAY()), who: 'all', weekends: false };
+try { S.weekends = localStorage.getItem('tm-weekends') === '1'; } catch (_) {}
+const mById = id => DB.meetings.find(m => m.id === id);
+const aById = id => DB.actions.find(a => a.id === id);
+const done = a => a.status === 'Closed';
+const meName = () => (CFG.me || '').trim().toLowerCase();
+const isMine = a => meName() && (a.owner || '').trim().toLowerCase() === meName();
+const late = a => !done(a) && isDate(a.due) && a.due < TODAY();
+const whoOk = a => S.who === 'all' || (S.who === 'mine' ? isMine(a) : !isMine(a));
+const projectNames = () => [...new Set([...DB.projects.map(p => p.name), ...DB.actions.map(a => a.project)].filter(Boolean))].sort();
+const people = () => [...new Set([CFG.me, ...DB.actions.flatMap(a => [a.owner, a.for]), ...DB.meetings.flatMap(m => (m.attendees || '').split(';'))].map(s => (s || '').trim()).filter(s => s && s !== 'TBC'))].sort();
+const shortName = n => !n ? 'Unassigned' : (meName() && n.trim().toLowerCase() === meName() ? 'You' : n);
+
+/* ---------- shell ---------- */
+const NAV = [['meetings', 'Meetings'], ['actions', 'Actions']];
+function render() {
+  $('tabs').innerHTML = NAV.map(([k, l]) => `<a href="#${k}" class="${S.tab === k ? 'on' : ''}">${l}</a>`).join('');
+  $('refresh').hidden = $('settings').hidden = false;
+  if (S.tab === 'meetings') { if (S.meeting) meetingPage(); else view.innerHTML = meetingsIndex(); }
+  else view.innerHTML = actionsPage();
+  bindAfter();
+}
+function route() {
+  const h = decodeURIComponent(location.hash.slice(1));
+  if (h.startsWith('meeting-')) { S.tab = 'meetings'; S.meeting = h.slice(8); S.mtab = 'notes'; }
+  else { S.tab = NAV.some(n => n[0] === h) ? h : 'actions'; S.meeting = null; }
+  render(); window.scrollTo(0, 0);
+}
+
+/* ---------- setup + sign-in screens ---------- */
+function setupScreen(msg) {
+  $('tabs').innerHTML = '';
+  view.innerHTML = `<div class="center"><form class="card-box" id="setupForm">
+    <h1>Set up Task Manager</h1>
+    <p>These settings stay in this browser. The README explains where to find each one.</p>
+    <label>Google OAuth client ID<input id="s-client" required value="${esc(CFG.clientId)}" placeholder="…apps.googleusercontent.com" autocomplete="off"></label>
+    <label>Register Sheet ID<input id="s-sheet" required value="${esc(CFG.sheetId)}" placeholder="From the Sheet's URL, between /d/ and /edit" autocomplete="off"></label>
+    <label>Your name, exactly as it appears as an owner<input id="s-me" required value="${esc(CFG.me)}" placeholder="First Last" autocomplete="off"></label>
+    ${msg ? `<div class="err">${esc(msg)}</div>` : ''}
+    <div class="bar" style="justify-content:flex-end">${CFG.clientId && CFG.sheetId ? '<button type="button" class="btn" id="s-cancel">Cancel</button>' : ''}<button class="btn pri">Save</button></div>
+  </form></div>`;
+  $('setupForm').addEventListener('submit', e => {
+    e.preventDefault();
+    const changedClient = CFG.clientId !== $('s-client').value.trim();
+    CFG = { clientId: $('s-client').value.trim(), sheetId: $('s-sheet').value.trim(), me: $('s-me').value.trim() };
+    saveCfg(CFG);
+    if (changedClient) { token = null; try { sessionStorage.removeItem('tm-token'); } catch (_) {} location.reload(); } else start();
+  });
+  const c = $('s-cancel'); if (c) c.addEventListener('click', () => start());
+}
+function signInScreen(msg) {
+  $('tabs').innerHTML = '';
+  view.innerHTML = `<div class="center"><div class="card-box">
+    <h1>Task Manager</h1>
+    <p>Sign in with the Google account that owns the register Sheet.</p>
+    ${msg ? `<div class="err">${esc(msg)}</div>` : ''}
+    <div class="bar"><button class="btn pri" id="signin">Sign in with Google</button><button class="btn" data-setup="1">Settings</button></div>
+  </div></div>`;
+  $('signin').addEventListener('click', async () => {
+    try { await signIn(''); await boot(); } catch (e) { signInScreen(e.message); }
+  });
+}
+async function boot() {
+  view.innerHTML = '<div class="loading">Loading the register…</div>';
+  try { await loadAll(); route(); }
+  catch (e) {
+    if (e instanceof AuthError) return signInScreen();
+    setupScreen('Could not open the Sheet: ' + e.message + '. Check the Sheet ID, and that you signed in with the account that owns it.');
+  }
+}
+async function start() {
+  if (!CFG.clientId || !CFG.sheetId || !CFG.me) return setupScreen();
+  if (!tokenClient) await initTokenClient();
+  if (signedIn()) return boot();
+  signInScreen();
+}
+
+/* ---------- meetings ---------- */
+function meetingsIndex() {
+  const q = S.mq.toLowerCase();
+  const list = [...DB.meetings].filter(m => !q || [m.title, m.series, m.attendees, m.projects, m.type].join(' ').toLowerCase().includes(q)).sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.id.localeCompare(a.id));
+  let html = '', cur = '';
+  list.forEach(m => {
+    const mon = isDate(m.date) ? D(m.date).toLocaleDateString('en-AU', { month: 'long', year: 'numeric' }) : 'Undated';
+    if (mon !== cur) { if (cur) html += '</div>'; html += `<div class="month">${esc(mon)}</div><div class="mlist">`; cur = mon; }
+    const acts = DB.actions.filter(a => a.raised_in === m.id), open = acts.filter(a => !done(a)).length;
+    html += `<div class="mrow" data-meeting="${esc(m.id)}" tabindex="0" role="link">
+      <div class="mdate"><b>${isDate(m.date) ? D(m.date).getDate() : '–'}</b><span>${isDate(m.date) ? D(m.date).toLocaleDateString('en-AU', { weekday: 'short' }) : ''}</span></div>
+      <div style="min-width:0"><div class="mtitle">${esc(m.title)} ${m.confidential === 'TRUE' ? '<span class="lock">Confidential</span>' : ''}</div><div class="msum">${esc(m.series)}${m.attendees ? ' · ' + esc(m.attendees.split(';').map(s => s.trim()).filter(s => s.toLowerCase() !== meName()).join(', ')) : ''}</div></div>
+      <div class="mstats"><span class="tag">${esc(m.type)}</span><span class="acount ${open ? 'has' : ''}">${open} open / ${acts.length} actions</span></div></div>`;
+  });
+  if (cur) html += '</div>';
+  return `<div class="head"><div><h1>Meetings</h1><p>${DB.meetings.length} filed records, newest first</p></div></div>
+  <div class="bar"><input type="search" id="mq" placeholder="Search titles, series, people, projects" value="${esc(S.mq)}"></div>
+  <div>${html || '<div class="panel"><div class="body empty">No meetings match.</div></div>'}</div>`;
+}
+function splitMd(md) {
+  md = md.replace(/\r/g, '').replace(/<!--[\s\S]*?-->/g, '');
+  const parts = md.split(/^## /m); const out = { head: parts[0], sec: {} };
+  parts.slice(1).forEach(p => { const nl = p.indexOf('\n'); out.sec[p.slice(0, nl).trim()] = p.slice(nl + 1); });
+  const meta = {}; out.head.replace(/^\|\s*\*\*(.+?)\*\*\s*\|\s*(.*?)\s*\|\s*$/gm, (_, k, v) => { meta[k.trim()] = v.trim(); });
+  out.meta = meta;
+  return out;
+}
+const mdHtml = s => DOMPurify.sanitize(marked.parse(s || '', { gfm: true }));
+function secFind(sec, name) { const k = Object.keys(sec).find(k => k.toLowerCase().startsWith(name.toLowerCase())); return k ? sec[k] : ''; }
+function stripSub(body, names) {
+  return body.split(/^(?=### )/m).filter(chunk => !names.some(n => chunk.toLowerCase().startsWith('### ' + n))).join('');
+}
+function actionItem(a) {
+  return `<div class="arow ${done(a) ? 'done' : ''}">
+    <div class="line1"><input type="checkbox" class="chk" data-done="${esc(a.id)}" ${done(a) ? 'checked' : ''} aria-label="Closed"><span class="title" data-edit="${esc(a.id)}">${esc(a.title)}</span><span class="id">${esc(a.id)}</span></div>
+    <div class="line2"><span class="who ${isMine(a) ? 'mine' : 'other'}"><i></i>${esc(shortName(a.owner))}</span>
+      <input type="date" data-due="${esc(a.id)}" value="${isDate(a.due) ? a.due : ''}" aria-label="Due date">
+      ${!isDate(a.due) && a.due_note ? `<span class="duenote">said “${esc(a.due_note)}”</span>` : ''}</div></div>`;
+}
+async function meetingPage() {
+  const m = mById(S.meeting);
+  if (!m) { view.innerHTML = `<button class="btn sm" data-back="1">← All meetings</button><div class="panel"><div class="body empty">Meeting ${esc(S.meeting)} isn't in the register.</div></div>`; return; }
+  const acts = DB.actions.filter(a => a.raised_in === m.id);
+  const decs = DB.decisions.filter(d => d.meeting === m.id);
+  const segBtn = (k, l) => `<button data-mtab="${k}" class="${S.mtab === k ? 'on' : ''}">${l}</button>`;
+  view.innerHTML = `<button class="btn sm" data-back="1" style="align-self:flex-start">← All meetings</button>
+  <div class="mhead"><span class="id">${esc(m.id)}</span><h1>${esc(m.title)} ${m.confidential === 'TRUE' ? '<span class="lock">Confidential</span>' : ''}</h1>
+    <div class="mmeta"><span>${esc(fmtL(m.date))}</span><span>${esc(m.type)} · ${esc(m.series)}</span>${m.projects ? `<span>${esc(m.projects)}</span>` : ''}</div></div>
+  <div class="cols">
+    <section class="panel"><header><div class="seg">${segBtn('notes', 'Notes')}${segBtn('transcript', 'Transcript')}${segBtn('filing', 'Filing notes')}</div>
+      ${m.file_id ? `<a class="id" href="https://drive.google.com/file/d/${encodeURIComponent(m.file_id)}/view" target="_blank" rel="noopener">Open in Drive</a>` : ''}</header>
+      <div class="doc" id="mdoc"><div class="loading">Loading the transcript from Drive…</div></div></section>
+    <div class="side">
+      <section class="panel"><header><h2>Actions</h2><button class="btn sm" data-add="${esc(m.id)}">Add action</button></header><div class="body">${acts.map(actionItem).join('') || '<div class="empty">No actions from this meeting.</div>'}</div></section>
+      ${decs.length ? `<section class="panel"><header><h2>Decisions</h2></header><div class="body">${decs.map(d => `<div class="dec"><span class="id">${esc(d.id)}</span><span>${esc(d.text)}${d.status === 'Superseded' ? ` <span class="tag">Superseded${d.superseded_by ? ' by ' + esc(d.superseded_by) : ''}</span>` : ''}</span></div>`).join('')}</div></section>` : ''}
+      <section class="panel"><header><h2>Attendees</h2></header><div class="body">${esc((m.attendees || '').split(';').map(s => s.trim()).filter(Boolean).join(', ')) || '—'}</div></section>
+    </div>
+  </div>`;
+  bindAfter();
+  const docEl = $('mdoc');
+  if (!m.file_id) { docEl.innerHTML = '<div class="empty">No transcript file is linked to this meeting in the Sheet (file_id is blank).</div>'; return; }
+  try {
+    if (!mdCache[m.file_id]) mdCache[m.file_id] = await api(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(m.file_id)}?alt=media`);
+  } catch (e) {
+    if (e instanceof AuthError) return signInScreen('Your session expired. Sign in again.');
+    docEl.innerHTML = `<div class="err">Could not load the transcript from Drive: ${esc(e.message)}</div>`; return;
+  }
+  if (S.meeting !== m.id) return;
+  const p = splitMd(mdCache[m.file_id]);
+  let html = '';
+  if (S.mtab === 'notes') {
+    const summary = stripSub(secFind(p.sec, 'Summary'), ['actions', 'updates to existing actions', 'decisions']);
+    const metaRows = ['Time / duration', 'Format', 'Context'].filter(k => p.meta[k]).map(k => `<dt>${esc(k)}</dt><dd>${mdHtml(p.meta[k]).replace(/^<p>|<\/p>\s*$/g, '')}</dd>`).join('');
+    html = `${p.meta['Index summary'] ? `<p class="lede">${esc(p.meta['Index summary'])}</p>` : ''}
+      ${metaRows ? `<dl class="metaline" style="margin:14px 0">${metaRows}</dl>` : ''}
+      <div class="md">${mdHtml(summary)}</div>`;
+  } else if (S.mtab === 'transcript') {
+    html = `<div class="md transcript">${mdHtml(secFind(p.sec, 'Transcript')) || '<p>No transcript section in this file.</p>'}</div>`;
+  } else {
+    html = `<div class="md"><h3>Corrections log</h3>${mdHtml(secFind(p.sec, 'Corrections log')) || '<p>None.</p>'}<h3>Jargon Buster</h3>${mdHtml(secFind(p.sec, 'Jargon Buster')) || '<p>None.</p>'}</div>`;
+  }
+  docEl.innerHTML = html;
+  docEl.querySelectorAll('a[href]').forEach(a => { a.target = '_blank'; a.rel = 'noopener'; });
+}
+
+/* ---------- actions ---------- */
+function chip(a, mode) {
+  const cal = mode === 'cal';
+  return `<div class="chip ${isMine(a) ? 'mine' : 'other'} ${done(a) ? 'done' : ''} ${late(a) ? 'late' : ''}" draggable="true" data-drag="${esc(a.id)}" ${cal ? `data-toggle="${esc(a.id)}"` : `data-edit="${esc(a.id)}"`} tabindex="0" role="button" title="${cal ? (done(a) ? 'Click to reopen' : 'Click to close') : 'Drag onto a day, or click to edit'}"><span class="ct">${done(a) ? '✓ ' : ''}${esc(a.title)}</span><small>${esc(shortName(a.owner))}${a.project ? ' · ' + esc(a.project) : ''}</small><button class="ced" data-edit="${esc(a.id)}" aria-label="Edit ${esc(a.id)}" title="Edit">✎</button></div>`;
+}
+function actionsPage() {
+  const who = `<div class="seg"><button data-who="all" class="${S.who === 'all' ? 'on' : ''}">Everyone</button><button data-who="mine" class="${S.who === 'mine' ? 'on' : ''}">Mine</button><button data-who="others" class="${S.who === 'others' ? 'on' : ''}">Others</button></div>`;
+  const vis = DB.actions.filter(whoOk);
+  const nodate = vis.filter(a => !done(a) && !isDate(a.due));
+  const open = DB.actions.filter(a => !done(a)).length;
+  return `<div class="head"><div><h1>Actions</h1><p>${open} open. Click an action on the calendar to close it; click again to reopen.</p></div><div class="bar">${who}<button class="btn pri" data-add="">Add action</button></div></div>
+  ${weekView()}
+  <section class="panel tray" data-zone="nodate">
+    <header><h2>Needs a date</h2><span class="id">${nodate.length ? nodate.length + ' · drag onto a day' : ''}</span></header>
+    ${nodate.length ? `<div class="traybody">${nodate.map(a => chip(a, 'tray')).join('')}</div>` : '<div class="clear">Every action has a date.</div>'}
+  </section>
+  ${planningSection()}`;
+}
+function weekView() {
+  const n = S.weekends ? 7 : 5;
+  const days = [...Array(n)].map((_, i) => addDays(S.week, i));
+  const vis = DB.actions.filter(whoOk);
+  const range = `${fmt(S.week)} – ${D(addDays(S.week, n - 1)).toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' })}`;
+  const overdue = S.week === monday(TODAY()) ? vis.filter(a => late(a) && a.due < S.week) : [];
+  return `<div class="bar" style="justify-content:space-between">
+    <div class="weeknav"><button class="btn sm" data-wk="-7" aria-label="Previous week">←</button><b>${range}</b><button class="btn sm" data-wk="7" aria-label="Next week">→</button><button class="btn sm" data-wk="0">This week</button></div>
+    <div class="legend"><span><i style="background:var(--mine)"></i>Mine</span><span><i style="background:var(--other)"></i>Others</span><label class="toggle"><input type="checkbox" id="weekends" ${S.weekends ? 'checked' : ''}> Show Saturday and Sunday</label></div></div>
+  <div class="weekscroll"><div class="week">
+    ${overdue.length ? `<div class="day over"><header><span>Overdue</span><b>${overdue.length}</b></header><div class="slots">${overdue.map(a => chip(a, 'cal')).join('')}</div></div>` : ''}
+    ${days.map((d, i) => `<div class="day ${i > 4 ? 'wkend' : ''} ${d === TODAY() ? 'today' : ''}" data-day="${d}"><header><span>${D(d).toLocaleDateString('en-AU', { weekday: 'short' })}</span><b>${D(d).getDate()}</b></header><div class="slots">${vis.filter(a => a.due === d).map(a => chip(a, 'cal')).join('')}</div></div>`).join('')}
+  </div></div>`;
+}
+
+/* action changes: update locally, render, then write to the Sheet */
+function setClosed(a, closed) {
+  const was = a.status;
+  a.status = closed ? 'Closed' : 'Open';
+  a.closed_date = closed ? TODAY() : '';
+  if (!closed) a.close_note = '';
+  else if (!a.close_note) a.close_note = 'Closed in Task Manager';
+  render(); toast(closed ? `Closed: ${a.title}` : `Reopened: ${a.title}`);
+  track(Promise.all([saveAction(a), logHistory(a.id, `Status: ${was} → ${a.status}`)]));
+}
+function setDue(a, due) {
+  const was = a.due;
+  if ((was || '') === (due || '')) return;
+  a.due = due || '';
+  render(); toast(due ? `${a.id} due ${fmt(due)}` : `${a.id} date cleared`);
+  track(Promise.all([saveAction(a), logHistory(a.id, `Due: ${was || 'none'} → ${due || 'none'}`)]));
+}
+function editAction(id, meetingForNew) {
+  const isNew = !id;
+  const a = isNew ? { title: '', owner: CFG.me, for: '', raised_in: meetingForNew || '', project: meetingForNew ? ((mById(meetingForNew) || {}).projects || '').split(';')[0].trim() : '', due: '', due_note: '', status: 'Open' } : aById(id);
+  const opt = (v, l, c) => `<option value="${esc(v)}" ${c === v ? 'selected' : ''}>${esc(l)}</option>`;
+  layer.innerHTML = `<div class="scrim" data-close="1"></div><div class="modal" role="dialog" aria-label="${isNew ? 'Add action' : 'Edit action'}">
+    <div class="bar" style="justify-content:space-between"><h2>${isNew ? 'Add action' : esc(a.id)}</h2><button class="btn sm" data-close="1" aria-label="Close">✕</button></div>
+    <div class="form">
+      <label class="full">Action<input id="f-title" value="${esc(a.title)}" placeholder="What needs doing?"></label>
+      <label>Owner<input id="f-owner" list="peoplelist" value="${esc(a.owner)}"></label>
+      <label>For<input id="f-for" list="peoplelist" value="${esc(a.for)}"></label>
+      <label>Due<input type="date" id="f-due" value="${isDate(a.due) ? a.due : ''}"></label>
+      <label>Status<select id="f-status">${opt('Open', 'Open', a.status)}${opt('Closed', 'Closed', a.status)}</select></label>
+      <label class="full">Project<input id="f-proj" list="projlist" value="${esc(a.project)}"></label>
+      <label class="full">From meeting<select id="f-m">${opt('', 'None (added by you)', a.raised_in || '')}${[...DB.meetings].sort((x, y) => (y.date || '').localeCompare(x.date || '')).map(m => opt(m.id, `${fmt(m.date)} · ${m.title}`, a.raised_in || '')).join('')}</select></label>
+      ${a.due_note ? `<label class="full">What was said about timing<input value="${esc(a.due_note)}" disabled></label>` : ''}
+      ${!isNew && done(a) ? `<label class="full">Close note<input id="f-close" value="${esc(a.close_note)}"></label>` : ''}
+    </div>
+    <datalist id="peoplelist">${people().map(p => `<option value="${esc(p)}">`).join('')}</datalist>
+    <datalist id="projlist">${projectNames().map(p => `<option value="${esc(p)}">`).join('')}</datalist>
+    <div class="bar" style="justify-content:flex-end"><button class="btn" data-close="1">Cancel</button><button class="btn pri" data-savea="${isNew ? '' : esc(a.id)}">${isNew ? 'Add action' : 'Save'}</button></div>
+  </div>`;
+  $('f-title').focus();
+}
+async function submitAction(id) {
+  const title = $('f-title').value.trim(); if (!title) { toast('Give the action a name'); return; }
+  const v = { title, owner: $('f-owner').value.trim() || 'TBC', for: $('f-for').value.trim(), due: $('f-due').value || '', project: $('f-proj').value.trim(), raised_in: $('f-m').value, status: $('f-status').value };
+  layer.innerHTML = '';
+  if (id) {
+    const a = aById(id); const changes = [];
+    ['title', 'owner', 'for', 'due', 'project', 'raised_in', 'status'].forEach(k => { if ((a[k] || '') !== (v[k] || '')) changes.push(`${k === 'raised_in' ? 'Meeting' : k[0].toUpperCase() + k.slice(1)}: ${a[k] || 'none'} → ${v[k] || 'none'}`); });
+    const closeEl = $('f-close');
+    if (v.status === 'Closed' && a.status !== 'Closed') { v.closed_date = TODAY(); v.close_note = 'Closed in Task Manager'; }
+    if (v.status === 'Open') { v.closed_date = ''; v.close_note = ''; }
+    Object.assign(a, v);
+    if (closeEl && v.status === 'Closed') a.close_note = closeEl.value.trim() || a.close_note;
+    render(); toast('Saved');
+    if (changes.length || closeEl) track(Promise.all([saveAction(a), ...(changes.length ? [logHistory(a.id, changes.join('; '))] : [])]));
+    return;
+  }
+  setStatus('saving', 'Saving…');
+  try {
+    const nid = await nextId('next_action', 'A-', 4);
+    const a = Object.assign({ id: nid, raised: TODAY(), due_note: '', closed_date: v.status === 'Closed' ? TODAY() : '', close_note: v.status === 'Closed' ? 'Closed in Task Manager' : '' }, v);
+    await appendRows('Actions', [actionRow(a)]);
+    await logHistory(nid, 'Raised (added in Task Manager)', '', v.raised_in || 'manual');
+    await loadAll(); render(); toast(`${nid} added`);
+  } catch (e) { setStatus('error', 'Not saved'); toast('Could not add the action: ' + e.message); }
+}
+
+/* ---------- planning ---------- */
+const COLORS = ['#0D6770', '#3D5A99', '#9A6512', '#5B4FA0', '#2D7445', '#B3362E'];
+function planningSection() {
+  const ps = DB.projects;
+  return `<div class="section-h"><div><h2 style="font-size:1.25rem">Projects</h2><p>Notes and lists for each project. They save to the Sheet as you type.</p></div></div>
+  <div class="cards">${ps.map(p => {
+    const acts = DB.actions.filter(a => a.project === p.name && !done(a));
+    const k = p._row;
+    return `<article class="pcard" style="--pc:${esc(/^#[0-9a-f]{6}$/i.test(p.color) ? p.color : '#0D6770')}">
+      <header><input value="${esc(p.name)}" data-pname="${k}" aria-label="Project name"></header>
+      <div class="pb">
+        <textarea class="notes" data-pnotes="${k}" placeholder="Notes, thinking, context…" rows="${Math.max(3, Math.ceil((p.notes || '').length / 45) + (p.notes || '').split('\n').length - 1)}">${esc(p.notes)}</textarea>
+        ${p.lists.map((l, li) => `<div class="plist"><div class="lh"><input value="${esc(l.name)}" data-lname="${k}:${li}" aria-label="List name"><button class="btn ghost sm" data-ldel="${k}:${li}" aria-label="Delete list">✕</button></div>
+          ${(l.items || []).map((it, ii) => `<div class="pitem ${it[1] ? 'ticked' : ''}"><input type="checkbox" class="chk" data-itick="${k}:${li}:${ii}" ${it[1] ? 'checked' : ''} aria-label="Tick"><input type="text" value="${esc(it[0])}" data-itext="${k}:${li}:${ii}" aria-label="Item"><button class="btn ghost sm x" data-idel="${k}:${li}:${ii}" aria-label="Remove item">✕</button></div>`).join('')}
+          <div class="addrow"><input placeholder="Add an item, press Enter" data-iadd="${k}:${li}" aria-label="Add item"></div></div>`).join('')}
+        ${acts.length ? `<div class="pacts"><span class="lbl">Open actions on this project</span>${acts.map(a => `<span><button class="link" data-edit="${esc(a.id)}">${esc(a.title)}</button> <span class="id">${esc(shortName(a.owner))}${isDate(a.due) ? ' · ' + fmt(a.due) : ''}</span></span>`).join('')}</div>` : ''}
+        <div class="pfoot"><button class="btn sm" data-ladd="${k}">Add list</button><span id="pc-${k}"><button class="btn ghost sm" data-pdel="${k}">Delete card</button></span></div>
+      </div></article>`;
+  }).join('')}
+    <button class="newcard" data-padd="1">+ New project card</button></div>`;
+}
+const P = row => DB.projects.find(p => String(p._row) === String(row));
+const debouncers = {};
+function saveProjectSoon(p, ms = 700) {
+  clearTimeout(debouncers[p._row]); setStatus('saving', 'Editing…');
+  debouncers[p._row] = setTimeout(() => track(saveProject(p)), ms);
+}
+async function renameProject(p, oldName) {
+  const newName = p.name.trim();
+  if (!newName || newName === oldName) return;
+  const hit = DB.actions.filter(a => a.project === oldName);
+  hit.forEach(a => { a.project = newName; });
+  track(Promise.all([saveProject(p), hit.length ? batchValues(hit.map(a => ({ range: `Actions!E${a._row}`, values: [[newName]] }))) : null]));
+  if (hit.length) toast(`Renamed on ${hit.length} action${hit.length > 1 ? 's' : ''} too`);
+}
+async function addProject() {
+  setStatus('saving', 'Saving…');
+  try {
+    await appendRows('Projects', [['New project', COLORS[DB.projects.length % COLORS.length], '', JSON.stringify([{ name: 'To do', items: [] }])]]);
+    await loadAll(); render();
+    const last = DB.projects[DB.projects.length - 1]; const el = document.querySelector(`[data-pname="${last._row}"]`); if (el) { el.focus(); el.select(); }
+  } catch (e) { setStatus('error', 'Not saved'); toast('Could not add the card: ' + e.message); }
+}
+async function deleteProject(p) {
+  setStatus('saving', 'Saving…');
+  try {
+    await api(`${SHEETS()}:batchUpdate`, { method: 'POST', body: JSON.stringify({ requests: [{ deleteDimension: { range: { sheetId: DB.sheetIds.Projects, dimension: 'ROWS', startIndex: p._row - 1, endIndex: p._row } } }] }) });
+    await loadAll(); render(); toast('Card deleted');
+  } catch (e) { setStatus('error', 'Not saved'); toast('Could not delete the card: ' + e.message); }
+}
+
+/* ---------- events ---------- */
+function bindAfter() {
+  const mq = $('mq'); if (mq) mq.addEventListener('input', e => { S.mq = e.target.value; const p = e.target.selectionStart; render(); const n = $('mq'); n.focus(); n.setSelectionRange(p, p); });
+  const wk = $('weekends'); if (wk) wk.addEventListener('change', e => { S.weekends = e.target.checked; try { localStorage.setItem('tm-weekends', S.weekends ? '1' : '0'); } catch (_) {} render(); });
+  document.querySelectorAll('[data-drag]').forEach(c => c.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', c.dataset.drag); }));
+  document.querySelectorAll('[data-day],[data-zone]').forEach(z => {
+    z.addEventListener('dragover', e => { e.preventDefault(); z.classList.add('drop'); });
+    z.addEventListener('dragleave', () => z.classList.remove('drop'));
+    z.addEventListener('drop', e => { e.preventDefault(); z.classList.remove('drop'); const a = aById(e.dataTransfer.getData('text/plain')); if (a) setDue(a, z.dataset.day || ''); });
+  });
+}
+document.addEventListener('click', e => {
+  const t = e.target.closest('[data-toggle],[data-meeting],[data-back],[data-mtab],[data-who],[data-wk],[data-add],[data-edit],[data-close],[data-savea],[data-ladd],[data-ldel],[data-idel],[data-pdel],[data-pdelok],[data-pdelno],[data-padd],[data-setup]');
+  if (!t) return; const ds = t.dataset;
+  if (ds.setup) return setupScreen();
+  if (ds.toggle) { const a = aById(ds.toggle); if (a) setClosed(a, !done(a)); return; }
+  if (ds.meeting) { layer.innerHTML = ''; location.hash = 'meeting-' + ds.meeting; return; }
+  if (ds.back) { location.hash = 'meetings'; return; }
+  if (ds.mtab) { S.mtab = ds.mtab; meetingPage(); return; }
+  if (ds.who) { S.who = ds.who; render(); return; }
+  if (ds.wk !== undefined) { S.week = ds.wk === '0' ? monday(TODAY()) : addDays(S.week, +ds.wk); render(); return; }
+  if (ds.add !== undefined) return editAction(null, ds.add || null);
+  if (ds.edit) return editAction(ds.edit);
+  if (ds.close) { layer.innerHTML = ''; return; }
+  if (ds.savea !== undefined) return submitAction(ds.savea || null);
+  if (ds.ladd) { const p = P(ds.ladd); p.lists.push({ name: 'New list', items: [] }); render(); track(saveProject(p)); return; }
+  if (ds.ldel) { const [r, l] = ds.ldel.split(':'); const p = P(r); p.lists.splice(+l, 1); render(); track(saveProject(p)); return; }
+  if (ds.idel) { const [r, l, i] = ds.idel.split(':'); const p = P(r); p.lists[+l].items.splice(+i, 1); render(); track(saveProject(p)); return; }
+  if (ds.pdel) { $('pc-' + ds.pdel).innerHTML = `<span class="confirm">Delete this card? <button class="btn sm" data-pdelok="${ds.pdel}">Delete</button><button class="btn sm" data-pdelno="1">Keep</button></span>`; return; }
+  if (ds.pdelok) return deleteProject(P(ds.pdelok));
+  if (ds.pdelno) return render();
+  if (ds.padd) return addProject();
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { layer.innerHTML = ''; return; }
+  const t = e.target;
+  if (e.key === 'Enter' && t.matches('.mrow')) { location.hash = 'meeting-' + t.dataset.meeting; return; }
+  if (e.key === 'Enter' && t.matches('.chip')) { if (t.dataset.toggle) { const a = aById(t.dataset.toggle); if (a) setClosed(a, !done(a)); } else editAction(t.dataset.edit); return; }
+  if (e.key === 'Enter' && t.dataset.iadd !== undefined) {
+    const v = t.value.trim(); if (!v) return; const [r, l] = t.dataset.iadd.split(':'); const p = P(r);
+    p.lists[+l].items = p.lists[+l].items || []; p.lists[+l].items.push([v, false]); render(); track(saveProject(p));
+    const n = document.querySelector(`[data-iadd="${r}:${l}"]`); if (n) n.focus(); return;
+  }
+  if (e.key === 'Enter' && t.id && t.id.startsWith('f-') && t.tagName === 'INPUT') { const b = document.querySelector('[data-savea]'); if (b) submitAction(b.dataset.savea || null); }
+});
+document.addEventListener('change', e => {
+  const t = e.target, ds = t.dataset;
+  if (ds.done) { const a = aById(ds.done); if (a) setClosed(a, t.checked); return; }
+  if (ds.due) { const a = aById(ds.due); if (a) setDue(a, t.value); return; }
+  if (ds.itick) { const [r, l, i] = ds.itick.split(':'); const p = P(r); p.lists[+l].items[+i][1] = t.checked; render(); track(saveProject(p)); return; }
+});
+document.addEventListener('focusin', e => { if (e.target.dataset && e.target.dataset.pname) e.target.dataset.old = e.target.value; });
+document.addEventListener('focusout', e => { const t = e.target; if (t.dataset && t.dataset.pname) { const p = P(t.dataset.pname); if (p) renameProject(p, t.dataset.old || ''); } });
+document.addEventListener('input', e => {
+  const t = e.target, ds = t.dataset;
+  if (ds.pname) { P(ds.pname).name = t.value; return; }
+  if (ds.pnotes) { const p = P(ds.pnotes); p.notes = t.value; t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; saveProjectSoon(p); return; }
+  if (ds.lname) { const [r, l] = ds.lname.split(':'); const p = P(r); p.lists[+l].name = t.value; saveProjectSoon(p); return; }
+  if (ds.itext) { const [r, l, i] = ds.itext.split(':'); const p = P(r); p.lists[+l].items[+i][0] = t.value; saveProjectSoon(p); return; }
+});
+window.addEventListener('hashchange', () => { if (signedIn() && DB.sheetIds.Actions !== undefined) route(); });
+$('refresh').addEventListener('click', async () => { setStatus('saving', 'Refreshing…'); try { await loadAll(); for (const k in mdCache) delete mdCache[k]; render(); } catch (e) { if (e instanceof AuthError) signInScreen('Your session expired. Sign in again.'); else setStatus('error', e.message); } });
+$('settings').addEventListener('click', () => setupScreen());
+window.addEventListener('unhandledrejection', e => { if (e.reason instanceof AuthError) { e.preventDefault(); signInScreen('Your session expired. Sign in again.'); } });
+
+start();
+})();
