@@ -421,7 +421,16 @@ function detailsPanel(a) {
   const it = itemsOf(a);
   return `<div class="dpanel">${(a.notes || '').trim() ? `<div class="dnotes">${esc(a.notes).replace(/\n/g, '<br>')}</div>` : ''}
     ${it.length ? `<div class="ditems">${it.map((i, ix) => `<label class="ditem ${i[1] ? 'ticked' : ''}"><input type="checkbox" data-ctick="${esc(a.id)}:${ix}" ${i[1] ? 'checked' : ''}><span>${esc(i[0])}</span></label>`).join('')}</div>` : ''}
-    <input class="dadd" data-cadd="${esc(a.id)}" placeholder="Add an item, press Enter" aria-label="Add a checklist item"></div>`;
+    <input class="dadd" data-cadd="${esc(a.id)}" placeholder="Add an item, press Enter" aria-label="Add a checklist item">
+    ${dueShortcuts(a)}</div>`;
+}
+/* quick date buttons inside an open card */
+function nextWorkday(d) { let x = addDays(d, 1); while ([0, 6].includes(D(x).getDay())) x = addDays(x, 1); return x; }
+function dueShortcuts(a) {
+  const t = TODAY(), tm = nextWorkday(t), nm = addDays(monday(t), 7);
+  const b = (d, l) => `<button class="dq ${a.due === d ? 'on' : ''}" data-qdue="${esc(a.id)}" data-qd="${d}" title="${fmt(d)}">${l}</button>`;
+  return `<div class="dues"><span class="dlbl">Due</span>${b(t, 'Today')}${b(tm, [0, 6].includes(D(addDays(t, 1)).getDay()) ? 'Mon' : 'Tomorrow')}${b(nm, 'Next week')}
+    <input type="date" class="dq-date" data-due="${esc(a.id)}" value="${isDate(a.due) ? a.due : ''}" aria-label="Pick a due date">${isDate(a.due) ? `<button class="dq" data-qdue="${esc(a.id)}" data-qd="">Clear</button>` : ''}</div>`;
 }
 function setItems(a, items, event) {
   remember(a, `checklist on “${short(a.title)}”`);
@@ -731,7 +740,7 @@ function bindAfter() {
   });
 }
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-expand],[data-firem],[data-padda],[data-gadd],[data-gdel],[data-pnav],[data-pnavclose],[data-dd],[data-setday],[data-psel],[data-tick],[data-del],[data-etitle],[data-meeting],[data-back],[data-mtab],[data-who],[data-wk],[data-add],[data-edit],[data-close],[data-savea],[data-ladd],[data-ldel],[data-idel],[data-pdel],[data-pdelok],[data-pdelno],[data-padd],[data-setup]');
+  const t = e.target.closest('[data-qdue],[data-expand],[data-firem],[data-padda],[data-gadd],[data-gdel],[data-pnav],[data-pnavclose],[data-dd],[data-setday],[data-psel],[data-tick],[data-del],[data-etitle],[data-meeting],[data-back],[data-mtab],[data-who],[data-wk],[data-add],[data-edit],[data-close],[data-savea],[data-ladd],[data-ldel],[data-idel],[data-pdel],[data-pdelok],[data-pdelno],[data-padd],[data-setup]');
   if (!t) {
     const card = e.target.closest('[data-chip]');
     if (card && !e.target.closest('.dpanel,button,input,textarea,a,label')) { const id = card.dataset.chip; OPEN_DETAILS.has(id) ? OPEN_DETAILS.delete(id) : OPEN_DETAILS.add(id); render(); const n = document.querySelector(`[data-chip="${id}"] .dadd`); if (n && OPEN_DETAILS.has(id) && !hasDetails(aById(id) || {})) n.focus(); }
@@ -741,6 +750,7 @@ document.addEventListener('click', e => {
   if (ds.setup) return setupScreen();
   if (ds.dd !== undefined) { const n = +ds.dd; S.day = n === 0 ? TODAY() : skipWeekend(addDays(S.day, n), n); render(); return; }
   if (ds.setday) { const a = aById(ds.setday); if (a) setDue(a, S.day); return; }
+  if (ds.qdue) { const a = aById(ds.qdue); if (a) setDue(a, ds.qd || ''); return; }
   if (ds.expand) { OPEN_DETAILS.has(ds.expand) ? OPEN_DETAILS.delete(ds.expand) : OPEN_DETAILS.add(ds.expand); render(); return; }
   if (ds.firem) { t.closest('.fi').remove(); return; }
   if (ds.padda) { const p = P(ds.padda); if (p) editAction(null, null, { project: p.name, group: ds.pgroup || '' }); return; }

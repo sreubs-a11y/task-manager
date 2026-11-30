@@ -380,3 +380,9 @@ textarea.cedit{width:100%;font:inherit;font-size:inherit;line-height:1.35;paddin
 .dhint{color:var(--accent);font-size:.75rem;margin-left:2px}
 .chip,.mact{cursor:pointer}
 .chip .dpanel{cursor:default}
+.dues{display:flex;flex-wrap:wrap;gap:4px;align-items:center;padding-top:4px}
+.dlbl{font-size:.7rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin-right:2px}
+.dq{border:1px solid var(--line);background:var(--surface);border-radius:999px;font-size:.72rem;padding:1px 8px;cursor:pointer;color:var(--ink)}
+.dq:hover{border-color:var(--accent);color:var(--accent)}
+.dq.on{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.dq-date{font-size:.72rem;padding:1px 4px;max-width:128px}
