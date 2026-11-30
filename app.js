@@ -113,8 +113,8 @@ const batchValues = data => api(`${SHEETS()}/values:batchUpdate`, { method: 'POS
 
 /* ---------- data ---------- */
 const TABS = ['Actions', 'Meetings', 'Decisions', 'Projects', 'History', 'Meta'];
-const ACTION_COLS = ['id', 'title', 'owner', 'for', 'project', 'raised_in', 'raised', 'due', 'due_note', 'status', 'closed_date', 'close_note', 'deleted'];
-const PROJECT_COLS = ['name', 'color', 'notes', 'lists'];
+const ACTION_COLS = ['id', 'title', 'owner', 'for', 'project', 'raised_in', 'raised', 'due', 'due_note', 'status', 'closed_date', 'close_note', 'deleted', 'group'];
+const PROJECT_COLS = ['name', 'color', 'notes', 'lists', 'groups'];
 let DB = { actions: [], meetings: [], decisions: [], projects: [], history: [], meta: {}, sheetIds: {}, files: null, allMeetings: [] };
 const mdCache = {};
 
@@ -134,7 +134,8 @@ async function loadAll() {
   DB.meetings = by.Meetings;
   DB.decisions = by.Decisions;
   DB.history = by.History;
-  DB.projects = by.Projects.map(p => { let lists = []; try { lists = JSON.parse(p.lists || '[]'); } catch (_) {} return Object.assign(p, { lists: Array.isArray(lists) ? lists : [] }); });
+  const arr = v => { try { const x = JSON.parse(v || '[]'); return Array.isArray(x) ? x : []; } catch (_) { return []; } };
+  DB.projects = by.Projects.map(p => Object.assign(p, { lists: arr(p.lists), groups: arr(p.groups).map(String) }));
   DB.meta = {}; by.Meta.forEach(r => { DB.meta[r.key] = { value: r.value, row: r._row }; });
   DB.sheetIds = {}; meta.sheets.forEach(s => { DB.sheetIds[s.properties.title] = s.properties.sheetId; });
   if (!hint()) { try { const me = await api('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)'); localStorage.setItem('tm-hint', me.user.emailAddress); } catch (_) {} }
@@ -176,10 +177,10 @@ function mergeMeetings() {
   DB.allMeetings = DB.meetings.concat(extra);
 }
 const actionRow = a => ACTION_COLS.map(c => a[c] ?? '');
-const saveAction = a => putRow(`Actions!A${a._row}:M${a._row}`, actionRow(a));
+const saveAction = a => putRow(`Actions!A${a._row}:N${a._row}`, actionRow(a));
 const logHistory = (id, event, evidence, meeting) => appendRows('History', [[TODAY(), id, event, meeting || 'manual', evidence || 'Task Manager']]);
-const projectRow = p => [p.name, p.color, p.notes, JSON.stringify(p.lists)];
-const saveProject = p => putRow(`Projects!A${p._row}:D${p._row}`, projectRow(p));
+const projectRow = p => [p.name, p.color, p.notes, JSON.stringify(p.lists), JSON.stringify(p.groups || [])];
+const saveProject = p => putRow(`Projects!A${p._row}:E${p._row}`, projectRow(p));
 
 async function nextId(key, prefix, width) {
   const r = await api(`${SHEETS()}/values/Meta!A:B?valueRenderOption=UNFORMATTED_VALUE`);
@@ -376,7 +377,7 @@ function chip(a, mode) {
   const cal = mode === 'cal';
   return `<div class="chip ${isMine(a) ? 'mine' : 'other'} ${done(a) ? 'done' : ''} ${late(a) ? 'late' : ''}" draggable="true" data-drag="${esc(a.id)}" data-chip="${esc(a.id)}" tabindex="0">
     <button class="tick" data-tick="${esc(a.id)}" aria-label="${done(a) ? 'Reopen' : 'Mark complete'}" title="${done(a) ? 'Reopen' : 'Mark complete'}">✓</button>
-    <div class="cbody"><span class="ct" data-etitle="${esc(a.id)}" title="Click to edit">${esc(a.title)}</span><small>${esc(shortName(a.owner))}${a.project ? ' · ' + esc(a.project) : ''}</small></div>
+    <div class="cbody"><span class="ct" data-etitle="${esc(a.id)}" title="Click to edit">${esc(a.title)}</span><small>${esc(shortName(a.owner))}${mode === 'proj' ? (isDate(a.due) ? ' · ' + (late(a) ? 'was due ' : 'due ') + fmt(a.due) : ' · no date') : (a.project ? ' · ' + esc(a.project) : '')}</small></div>
     <span class="cact"><button class="cbtn" data-edit="${esc(a.id)}" aria-label="Edit details of ${esc(a.id)}" title="Owner, date, project">✎</button><button class="cbtn del" data-del="${esc(a.id)}" aria-label="Delete ${esc(a.id)}" title="Delete">✕</button></span></div>`;
 }
 function actionsPage() {
@@ -488,12 +489,14 @@ function editAction(id, meetingForNew) {
       <label>For<input id="f-for" list="peoplelist" value="${esc(a.for)}"></label>
       <label>Due<input type="date" id="f-due" value="${isDate(a.due) ? a.due : ''}"></label>
       <label>Status<select id="f-status">${opt('Open', 'Open', a.status)}${opt('Closed', 'Closed', a.status)}</select></label>
-      <label class="full">Project<input id="f-proj" list="projlist" value="${esc(a.project)}"></label>
+      <label>Project<input id="f-proj" list="projlist" value="${esc(a.project)}"></label>
+      <label>Group<input id="f-group" list="grouplist" value="${esc(a.group || '')}" placeholder="Not grouped"></label>
       <label class="full">From meeting<select id="f-m">${opt('', 'None (added by you)', a.raised_in || '')}${[...DB.meetings].sort((x, y) => (y.date || '').localeCompare(x.date || '')).map(m => opt(m.id, `${fmt(m.date)} · ${m.title}`, a.raised_in || '')).join('')}</select></label>
       ${a.due_note ? `<label class="full">What was said about timing<input value="${esc(a.due_note)}" disabled></label>` : ''}
       ${!isNew && done(a) ? `<label class="full">Close note<input id="f-close" value="${esc(a.close_note)}"></label>` : ''}
     </div>
     <datalist id="peoplelist">${people().map(p => `<option value="${esc(p)}">`).join('')}</datalist>
+    <datalist id="grouplist">${[...new Set(DB.projects.flatMap(p => p.groups || []))].map(g => `<option value="${esc(g)}">`).join('')}</datalist>
     <datalist id="projlist">${projectNames().map(p => `<option value="${esc(p)}">`).join('')}</datalist>
     <div class="bar" style="justify-content:flex-end"><button class="btn" data-close="1">Cancel</button><button class="btn pri" data-savea="${isNew ? '' : esc(a.id)}">${isNew ? 'Add action' : 'Save'}</button></div>
   </div>`;
@@ -501,11 +504,11 @@ function editAction(id, meetingForNew) {
 }
 async function submitAction(id) {
   const title = $('f-title').value.trim(); if (!title) { toast('Give the action a name'); return; }
-  const v = { title, owner: $('f-owner').value.trim() || 'TBC', for: $('f-for').value.trim(), due: $('f-due').value || '', project: $('f-proj').value.trim(), raised_in: $('f-m').value, status: $('f-status').value };
+  const v = { title, owner: $('f-owner').value.trim() || 'TBC', for: $('f-for').value.trim(), due: $('f-due').value || '', project: $('f-proj').value.trim(), group: ($('f-group') ? $('f-group').value.trim() : ''), raised_in: $('f-m').value, status: $('f-status').value };
   layer.innerHTML = '';
   if (id) {
     const a = aById(id); const changes = [];
-    ['title', 'owner', 'for', 'due', 'project', 'raised_in', 'status'].forEach(k => { if ((a[k] || '') !== (v[k] || '')) changes.push(`${k === 'raised_in' ? 'Meeting' : k[0].toUpperCase() + k.slice(1)}: ${a[k] || 'none'} → ${v[k] || 'none'}`); });
+    ['title', 'owner', 'for', 'due', 'project', 'group', 'raised_in', 'status'].forEach(k => { if ((a[k] || '') !== (v[k] || '')) changes.push(`${k === 'raised_in' ? 'Meeting' : k[0].toUpperCase() + k.slice(1)}: ${a[k] || 'none'} → ${v[k] || 'none'}`); });
     const closeEl = $('f-close');
     if (v.status === 'Closed' && a.status !== 'Closed') { v.closed_date = TODAY(); v.close_note = 'Closed in Task Manager'; }
     if (v.status === 'Open') { v.closed_date = ''; v.close_note = ''; }
@@ -544,9 +547,56 @@ function projectCard(p) {
         ${p.lists.map((l, li) => `<div class="plist"><div class="lh"><input value="${esc(l.name)}" data-lname="${k}:${li}" aria-label="List name"><button class="btn ghost sm" data-ldel="${k}:${li}" aria-label="Delete list">✕</button></div>
           ${(l.items || []).map((it, ii) => `<div class="pitem ${it[1] ? 'ticked' : ''}"><input type="checkbox" class="chk" data-itick="${k}:${li}:${ii}" ${it[1] ? 'checked' : ''} aria-label="Tick"><input type="text" value="${esc(it[0])}" data-itext="${k}:${li}:${ii}" aria-label="Item"><button class="btn ghost sm x" data-idel="${k}:${li}:${ii}" aria-label="Remove item">✕</button></div>`).join('')}
           <div class="addrow"><input placeholder="Add an item, press Enter" data-iadd="${k}:${li}" aria-label="Add item"></div></div>`).join('')}
-        ${acts.length ? `<div class="pacts"><span class="lbl">Open actions on this project</span>${acts.map(a => `<span><button class="link" data-edit="${esc(a.id)}">${esc(a.title)}</button> <span class="id">${esc(shortName(a.owner))}${isDate(a.due) ? ' · ' + fmt(a.due) : ''}</span></span>`).join('')}</div>` : ''}
+        ${projectActions(p, acts)}
         <div class="pfoot"><button class="btn sm" data-ladd="${k}">Add list</button><span id="pc-${k}"><button class="btn ghost sm" data-pdel="${k}">Delete card</button></span></div>
       </div></article>`;
+}
+
+/* Actions on a project card, in the project's own groups. Drag a card into a group
+   (or onto "Not grouped") to move it; group names are stored on the Projects row. */
+function projectActions(p, acts) {
+  const k = p._row, groups = p.groups || [];
+  const sortA = l => l.slice().sort((x, y) => (isDate(x.due) ? x.due : '9999').localeCompare(isDate(y.due) ? y.due : '9999'));
+  const loose = acts.filter(a => !groups.includes(a.group || ''));
+  const zone = (g, list) => `<div class="gzone" data-gdrop="${k}" data-gname="${esc(g)}">${sortA(list).map(a => chip(a, 'proj')).join('') || '<div class="gempty">Drag actions here</div>'}</div>`;
+  return `<div class="pacts">
+    <div class="ph"><span class="lbl">Open actions <span class="acount">${acts.length}</span></span><button class="btn sm" data-gadd="${k}">+ Group</button></div>
+    ${groups.length ? `<div class="pgroup"><div class="gh"><span class="gname-static">Not grouped</span><span class="acount">${loose.length}</span></div>${zone('', loose)}</div>` : zone('', loose)}
+    ${groups.map((g, gi) => { const list = acts.filter(a => (a.group || '') === g); return `<div class="pgroup">
+      <div class="gh"><input class="gname" value="${esc(g)}" data-grename="${k}:${gi}" aria-label="Group name"><span class="acount">${list.length}</span><button class="btn ghost sm" data-gdel="${k}:${gi}" aria-label="Delete group" title="Delete group (its actions become ungrouped)">✕</button></div>
+      ${zone(g, list)}</div>`; }).join('')}
+  </div>`;
+}
+function setGroup(a, project, group) {
+  if ((a.group || '') === group && a.project === project) return;
+  remember(a, `move “${short(a.title)}”`);
+  const was = `${a.project || 'none'} / ${a.group || 'not grouped'}`;
+  a.project = project; a.group = group;
+  render(); toast(group ? `Moved to ${group}` : 'Moved out of the group', undoLast);
+  track(Promise.all([saveAction(a), logHistory(a.id, `Group: ${was} → ${project} / ${group || 'not grouped'}`)]));
+}
+function addGroup(p) {
+  let n = 'New group', i = 2; while (p.groups.includes(n)) n = 'New group ' + i++;
+  p.groups.push(n); render(); track(saveProject(p));
+  const el = document.querySelector(`[data-grename="${p._row}:${p.groups.length - 1}"]`); if (el) { el.focus(); el.select(); }
+}
+function renameGroup(p, gi, name) {
+  const old = p.groups[gi]; name = name.trim();
+  if (name === old) return;
+  if (!name) { render(); return; }
+  if (p.groups.includes(name)) { toast('There is already a group with that name'); render(); return; }
+  p.groups[gi] = name;
+  const hit = DB.actions.filter(a => a.project === p.name && a.group === old);
+  hit.forEach(a => { a.group = name; });
+  setTimeout(render, 0);
+  track(Promise.all([saveProject(p), hit.length ? batchValues(hit.map(a => ({ range: `Actions!N${a._row}`, values: [[name]] }))) : null]));
+}
+function deleteGroup(p, gi) {
+  const old = p.groups[gi]; p.groups.splice(gi, 1);
+  const hit = DB.actions.filter(a => a.project === p.name && a.group === old);
+  hit.forEach(a => { a.group = ''; });
+  render(); toast(`Group “${old}” removed; its actions are now ungrouped`);
+  track(Promise.all([saveProject(p), hit.length ? batchValues(hit.map(a => ({ range: `Actions!N${a._row}`, values: [['']] }))) : null]));
 }
 
 /* ---------- mobile: one day at a time, swipe to move ---------- */
@@ -612,7 +662,7 @@ async function renameProject(p, oldName) {
 async function addProject() {
   setStatus('saving', 'Saving…');
   try {
-    await appendRows('Projects', [['New project', COLORS[DB.projects.length % COLORS.length], '', JSON.stringify([{ name: 'To do', items: [] }])]]);
+    await appendRows('Projects', [['New project', COLORS[DB.projects.length % COLORS.length], '', JSON.stringify([{ name: 'To do', items: [] }]), '[]']]);
     await loadAll(); render();
     const last = DB.projects[DB.projects.length - 1]; const el = document.querySelector(`[data-pname="${last._row}"]`); if (el) { el.focus(); el.select(); }
   } catch (e) { setStatus('error', 'Not saved'); toast('Could not add the card: ' + e.message); }
@@ -640,6 +690,11 @@ function bindAfter() {
     }, { passive: true });
   }
   document.querySelectorAll('[data-drag]').forEach(c => c.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', c.dataset.drag); }));
+  document.querySelectorAll('[data-gdrop]').forEach(z => {
+    z.addEventListener('dragover', e => { e.preventDefault(); e.stopPropagation(); z.classList.add('drop'); });
+    z.addEventListener('dragleave', () => z.classList.remove('drop'));
+    z.addEventListener('drop', e => { e.preventDefault(); e.stopPropagation(); z.classList.remove('drop'); const a = aById(e.dataTransfer.getData('text/plain')); const p = P(z.dataset.gdrop); if (a && p) setGroup(a, p.name, z.dataset.gname || ''); });
+  });
   document.querySelectorAll('[data-day],[data-zone]').forEach(z => {
     z.addEventListener('dragover', e => { e.preventDefault(); z.classList.add('drop'); });
     z.addEventListener('dragleave', () => z.classList.remove('drop'));
@@ -647,11 +702,13 @@ function bindAfter() {
   });
 }
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-pnav],[data-pnavclose],[data-dd],[data-setday],[data-psel],[data-tick],[data-del],[data-etitle],[data-meeting],[data-back],[data-mtab],[data-who],[data-wk],[data-add],[data-edit],[data-close],[data-savea],[data-ladd],[data-ldel],[data-idel],[data-pdel],[data-pdelok],[data-pdelno],[data-padd],[data-setup]');
+  const t = e.target.closest('[data-gadd],[data-gdel],[data-pnav],[data-pnavclose],[data-dd],[data-setday],[data-psel],[data-tick],[data-del],[data-etitle],[data-meeting],[data-back],[data-mtab],[data-who],[data-wk],[data-add],[data-edit],[data-close],[data-savea],[data-ladd],[data-ldel],[data-idel],[data-pdel],[data-pdelok],[data-pdelno],[data-padd],[data-setup]');
   if (!t) return; const ds = t.dataset;
   if (ds.setup) return setupScreen();
   if (ds.dd !== undefined) { const n = +ds.dd; S.day = n === 0 ? TODAY() : skipWeekend(addDays(S.day, n), n); render(); return; }
   if (ds.setday) { const a = aById(ds.setday); if (a) setDue(a, S.day); return; }
+  if (ds.gadd) { const p = P(ds.gadd); if (p) addGroup(p); return; }
+  if (ds.gdel) { const [r, gi] = ds.gdel.split(':'); const p = P(r); if (p) deleteGroup(p, +gi); return; }
   if (ds.pnav || ds.pnavclose) { const open = !!ds.pnav; document.querySelectorAll('.pdrawer,.pscrim').forEach(el => el.classList.toggle('open', open)); const b = document.querySelector('.pmenu'); if (b) b.setAttribute('aria-expanded', String(open)); return; }
   if (ds.psel) { S.proj = ds.psel; render(); window.scrollTo(0, 0); return; }
   if (ds.tick) { const a = aById(ds.tick); if (a) setClosed(a, !done(a)); return; }
@@ -680,6 +737,7 @@ document.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && !t.closest('input,textarea,select,[contenteditable]')) { e.preventDefault(); undoLast(); return; }
   if (e.key === 'Enter' && t.matches('.mrow')) { location.hash = 'meeting-' + t.dataset.meeting; return; }
   if (e.key === 'Enter' && t.matches('.chip')) { const el = t.querySelector('[data-etitle]'); if (el) startTitleEdit(el); return; }
+  if (e.key === 'Enter' && t.dataset.grename) { t.blur(); return; }
   if (e.key === 'Enter' && t.dataset.iadd !== undefined) {
     const v = t.value.trim(); if (!v) return; const [r, l] = t.dataset.iadd.split(':'); const p = P(r);
     p.lists[+l].items = p.lists[+l].items || []; p.lists[+l].items.push([v, false]); render(); track(saveProject(p));
@@ -694,7 +752,11 @@ document.addEventListener('change', e => {
   if (ds.itick) { const [r, l, i] = ds.itick.split(':'); const p = P(r); p.lists[+l].items[+i][1] = t.checked; render(); track(saveProject(p)); return; }
 });
 document.addEventListener('focusin', e => { if (e.target.dataset && e.target.dataset.pname) e.target.dataset.old = e.target.value; });
-document.addEventListener('focusout', e => { const t = e.target; if (t.dataset && t.dataset.pname) { const p = P(t.dataset.pname); if (p) renameProject(p, t.dataset.old || ''); } });
+document.addEventListener('focusout', e => {
+  const t = e.target; if (!t.dataset) return;
+  if (t.dataset.pname) { const p = P(t.dataset.pname); if (p) renameProject(p, t.dataset.old || ''); }
+  if (t.dataset.grename) { const [r, gi] = t.dataset.grename.split(':'); const p = P(r); if (p) renameGroup(p, +gi, t.value); }
+});
 document.addEventListener('input', e => {
   const t = e.target, ds = t.dataset;
   if (ds.pname) { P(ds.pname).name = t.value; return; }

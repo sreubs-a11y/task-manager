@@ -343,3 +343,16 @@ textarea.cedit{width:100%;font:inherit;font-size:inherit;line-height:1.35;paddin
 .cols{grid-template-columns:minmax(0,1fr) minmax(320px,26%)}
 @media (max-width:1000px){.cols{grid-template-columns:minmax(0,1fr)}}
 @media (max-width:720px){.page,.top-in{padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}}
+
+/* project card actions and groups */
+.pacts{gap:8px}
+.pacts .ph{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.pacts .lbl{display:flex;align-items:center;gap:6px}
+.gzone{display:flex;flex-direction:column;gap:6px;min-height:34px;border-radius:6px;padding:2px}
+.gzone.drop{outline:2px dashed var(--accent);outline-offset:2px;background:var(--accent-soft)}
+.gempty{color:var(--muted);font-size:.78rem;border:1px dashed var(--line);border-radius:6px;padding:7px;text-align:center}
+.pgroup{display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line);padding-top:8px}
+.pgroup .gh{display:flex;align-items:center;gap:6px}
+.gname,.gname-static{flex:1;min-width:0;font-weight:600;font-size:.8rem;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);border:1px solid transparent;background:none;padding:2px 4px;border-radius:4px}
+.gname:hover,.gname:focus{border-color:var(--line);color:var(--ink)}
+.pcard .chip{font-size:.8rem}
