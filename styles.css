@@ -251,8 +251,9 @@ body{font-size:14px}
 .tick{flex:none;width:17px;height:17px;margin-top:1px;border-radius:50%;border:1.5px solid var(--muted);background:var(--surface);color:transparent;font-size:10px;line-height:1;padding:0;display:grid;place-items:center;cursor:pointer}
 .tick:hover{border-color:var(--good);color:var(--good)}
 .chip.done .tick{background:var(--good);border-color:var(--good);color:#fff}
-.cact{position:absolute;top:3px;right:3px;display:flex;gap:2px;opacity:0;transition:opacity .12s}
-.chip:hover .cact,.chip:focus-within .cact{opacity:1}
+/* edit/delete only appear when the pointer is near the card's top-right corner */
+.cact{position:absolute;top:0;right:0;display:flex;gap:2px;padding:3px 3px 12px 18px;opacity:0;transition:opacity .12s}
+.cact:hover,.cact:focus-within,.chip:focus-visible .cact{opacity:1}
 @media (hover:none){.cact{opacity:1}}
 .cbtn{border:1px solid var(--line);background:var(--surface);border-radius:3px;font-size:.72rem;line-height:1.5;padding:0 5px;color:var(--muted);cursor:pointer}
 .cbtn:hover{color:var(--accent);border-color:var(--accent)}

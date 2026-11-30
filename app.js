@@ -11,7 +11,9 @@ const SCOPES = 'https://www.googleapis.com/auth/spreadsheets https://www.googlea
 const CFG_KEY = 'tm-config';
 function loadCfg() { try { return JSON.parse(localStorage.getItem(CFG_KEY) || '{}'); } catch (_) { return {}; } }
 function saveCfg(c) { try { localStorage.setItem(CFG_KEY, JSON.stringify(c)); } catch (_) {} }
-let CFG = Object.assign({ clientId: '', sheetId: '', me: '' }, (window.TM_DEFAULTS || {}), loadCfg());
+const DEFAULTS = Object.assign({ clientId: '', sheetId: '', me: '' }, window.TM_DEFAULTS || {});
+let CFG = Object.assign({}, DEFAULTS);
+Object.entries(loadCfg()).forEach(([k, v]) => { if (v) CFG[k] = v; });
 
 /* ---------- helpers ---------- */
 const $ = id => document.getElementById(id);

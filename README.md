@@ -42,15 +42,11 @@ Transcripts are filed into Drive and the Sheet by the `transcript-filing` Claude
 
 ### 3. First run
 
-Open the app. It asks for three things, which are saved in that browser only:
+`config.js` holds the Sheet ID, your name and the OAuth client ID. When all three are filled in, any new device goes straight to **Sign in with Google**. None of them are secrets: the client ID only identifies the sign-in app, and the Sheet opens only for a Google account that has access to it.
 
-- **Google OAuth client ID** from step 1.
-- **Register Sheet ID**: the long ID in the Sheet's URL, between `/d/` and `/edit`.
-- **Your name** exactly as it appears in the Sheet's owner column. It decides which actions are "Mine".
+If `config.js` has no client ID, the app shows a setup screen with the other two filled in. Values saved there stay in that browser and override `config.js`. **Your name** must match the Sheet's owner column exactly; it decides which actions are "Mine".
 
-Then sign in with Google and allow access to Sheets and Drive (read-only for Drive).
-
-**Staying signed in.** Google gives a browser-only app a one-hour access token and no refresh token. The app keeps the token in your browser (so new tabs and reloads don't ask again) and renews it on your first click once it is within 10 minutes of expiring. Google may flash its sign-in window briefly, but you shouldn't need to choose an account or approve anything again. If the browser blocks that window, the app shows a one-click "Sign in with Google" button.
+Google only shows its sign-in window after a click, so the first screen on each device is a single **Sign in with Google** button.
 
 ## Run locally
 
