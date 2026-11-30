@@ -583,10 +583,15 @@ function mobileProjects() {
   const ps = DB.projects;
   if (!ps.find(p => String(p._row) === String(S.proj))) S.proj = ps.length ? ps[0]._row : null;
   const sel = P(S.proj);
-  return `<div class="pm">
-    <nav class="pnav" aria-label="Projects">${ps.map(p => `<button data-psel="${p._row}" class="${String(p._row) === String(S.proj) ? 'on' : ''}" style="--pc:${esc(/^#[0-9a-f]{6}$/i.test(p.color) ? p.color : '#0D6770')}"><i></i><span>${esc(p.name)}</span></button>`).join('')}
-      <button class="padd" data-padd="1">+ New</button></nav>
-    <div class="ppane">${sel ? projectCard(sel) : '<div class="empty">No projects yet. Tap + New.</div>'}</div></div>`;
+  const col = p => esc(/^#[0-9a-f]{6}$/i.test(p.color) ? p.color : '#0D6770');
+  return `<div class="phead"><button class="btn sm pmenu" data-pnav="1" aria-expanded="false" aria-controls="pdrawer">☰ Projects</button>
+</div>
+    <div class="ppane">${sel ? projectCard(sel) : '<div class="empty">No projects yet. Open Projects and tap + New.</div>'}</div>
+    <div class="pscrim" data-pnavclose="1"></div>
+    <nav class="pdrawer pnav" id="pdrawer" aria-label="Projects">
+      <div class="pdh"><b>Projects</b><button class="cbtn" data-pnavclose="1" aria-label="Close">✕</button></div>
+      ${ps.map(p => `<button data-psel="${p._row}" class="${String(p._row) === String(S.proj) ? 'on' : ''}" style="--pc:${col(p)}"><i></i><span>${esc(p.name)}</span></button>`).join('')}
+      <button class="padd" data-padd="1">+ New project</button></nav>`;
 }
 const P = row => DB.projects.find(p => String(p._row) === String(row));
 const debouncers = {};
@@ -640,12 +645,13 @@ function bindAfter() {
   });
 }
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-dd],[data-setday],[data-psel],[data-tick],[data-del],[data-etitle],[data-meeting],[data-back],[data-mtab],[data-who],[data-wk],[data-add],[data-edit],[data-close],[data-savea],[data-ladd],[data-ldel],[data-idel],[data-pdel],[data-pdelok],[data-pdelno],[data-padd],[data-setup]');
+  const t = e.target.closest('[data-pnav],[data-pnavclose],[data-dd],[data-setday],[data-psel],[data-tick],[data-del],[data-etitle],[data-meeting],[data-back],[data-mtab],[data-who],[data-wk],[data-add],[data-edit],[data-close],[data-savea],[data-ladd],[data-ldel],[data-idel],[data-pdel],[data-pdelok],[data-pdelno],[data-padd],[data-setup]');
   if (!t) return; const ds = t.dataset;
   if (ds.setup) return setupScreen();
   if (ds.dd !== undefined) { const n = +ds.dd; S.day = n === 0 ? TODAY() : skipWeekend(addDays(S.day, n), n); render(); return; }
   if (ds.setday) { const a = aById(ds.setday); if (a) setDue(a, S.day); return; }
-  if (ds.psel) { S.proj = ds.psel; render(); return; }
+  if (ds.pnav || ds.pnavclose) { const open = !!ds.pnav; document.querySelectorAll('.pdrawer,.pscrim').forEach(el => el.classList.toggle('open', open)); const b = document.querySelector('.pmenu'); if (b) b.setAttribute('aria-expanded', String(open)); return; }
+  if (ds.psel) { S.proj = ds.psel; render(); window.scrollTo(0, 0); return; }
   if (ds.tick) { const a = aById(ds.tick); if (a) setClosed(a, !done(a)); return; }
   if (ds.del) { const a = aById(ds.del); if (a) deleteAction(a); return; }
   if (ds.etitle) return startTitleEdit(t);
@@ -667,7 +673,7 @@ document.addEventListener('click', e => {
   if (ds.padd) return addProject();
 });
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') { layer.innerHTML = ''; return; }
+  if (e.key === 'Escape') { layer.innerHTML = ''; document.querySelectorAll('.pdrawer,.pscrim').forEach(el => el.classList.remove('open')); return; }
   const t = e.target;
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && !t.closest('input,textarea,select,[contenteditable]')) { e.preventDefault(); undoLast(); return; }
   if (e.key === 'Enter' && t.matches('.mrow')) { location.hash = 'meeting-' + t.dataset.meeting; return; }
