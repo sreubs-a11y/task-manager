@@ -377,7 +377,7 @@ function chip(a, mode) {
   const cal = mode === 'cal';
   return `<div class="chip ${isMine(a) ? 'mine' : 'other'} ${done(a) ? 'done' : ''} ${late(a) ? 'late' : ''}" draggable="true" data-drag="${esc(a.id)}" data-chip="${esc(a.id)}" tabindex="0">
     <button class="tick" data-tick="${esc(a.id)}" aria-label="${done(a) ? 'Reopen' : 'Mark complete'}" title="${done(a) ? 'Reopen' : 'Mark complete'}">✓</button>
-    <div class="cbody"><span class="ct" data-etitle="${esc(a.id)}" title="Click to edit">${esc(a.title)}</span><small>${esc(shortName(a.owner))}${mode === 'proj' ? (isDate(a.due) ? ' · ' + (late(a) ? 'was due ' : 'due ') + fmt(a.due) : ' · no date') : (a.project ? ' · ' + esc(a.project) : '')}</small>${detailsToggle(a)}${detailsPanel(a)}</div>
+    <div class="cbody"><span class="ct" data-etitle="${esc(a.id)}" title="Click to edit">${esc(a.title)}</span><small>${esc(shortName(a.owner))}${mode === 'proj' ? (isDate(a.due) ? ' · ' + (late(a) ? 'was due ' : 'due ') + fmt(a.due) : ' · no date') : (a.project ? ' · ' + esc(a.project) : '')} ${detailsToggle(a)}</small>${detailsPanel(a)}</div>
     <span class="cact"><button class="cbtn" data-edit="${esc(a.id)}" aria-label="Edit details of ${esc(a.id)}" title="Owner, date, project">✎</button><button class="cbtn del" data-del="${esc(a.id)}" aria-label="Delete ${esc(a.id)}" title="Delete">✕</button></span></div>`;
 }
 function actionsPage() {
@@ -412,13 +412,12 @@ function weekView() {
 const itemsOf = a => { try { const x = JSON.parse(a.checklist || '[]'); return Array.isArray(x) ? x.filter(i => Array.isArray(i) && i[0]) : []; } catch (_) { return []; } };
 const hasDetails = a => !!((a.notes || '').trim() || itemsOf(a).length);
 const OPEN_DETAILS = new Set();
+/* details stay hidden until you click the card; a small ☰ marks cards that have some */
 function detailsToggle(a) {
-  if (!hasDetails(a)) return '';
-  const it = itemsOf(a), n = it.filter(i => i[1]).length;
-  return `<button class="dtog ${OPEN_DETAILS.has(a.id) ? 'on' : ''}" data-expand="${esc(a.id)}" aria-expanded="${OPEN_DETAILS.has(a.id)}" title="Show details">☰ ${it.length ? `${n}/${it.length}` : 'notes'}</button>`;
+  return hasDetails(a) && !OPEN_DETAILS.has(a.id) ? '<span class="dhint" title="Has details: click the card to show them" aria-label="Has details">☰</span>' : '';
 }
 function detailsPanel(a) {
-  if (!OPEN_DETAILS.has(a.id) || !hasDetails(a)) return '';
+  if (!OPEN_DETAILS.has(a.id)) return '';
   const it = itemsOf(a);
   return `<div class="dpanel">${(a.notes || '').trim() ? `<div class="dnotes">${esc(a.notes).replace(/\n/g, '<br>')}</div>` : ''}
     ${it.length ? `<div class="ditems">${it.map((i, ix) => `<label class="ditem ${i[1] ? 'ticked' : ''}"><input type="checkbox" data-ctick="${esc(a.id)}:${ix}" ${i[1] ? 'checked' : ''}><span>${esc(i[0])}</span></label>`).join('')}</div>` : ''}
@@ -545,7 +544,6 @@ async function submitAction(id) {
     if (changes.length || closeEl) remember(a, `edit to “${short(a.title)}”`);
     Object.assign(a, v);
     if (closeVal !== null && v.status === 'Closed') a.close_note = closeVal || a.close_note;
-    if (hasDetails(a)) OPEN_DETAILS.add(a.id);
     render(); toast('Saved', changes.length ? undoLast : null);
     if (changes.length || closeEl) track(Promise.all([saveAction(a), ...(changes.length ? [logHistory(a.id, changes.join('; '))] : [])]));
     return;
@@ -637,9 +635,9 @@ function dayLabel(d) {
   return diff === 0 ? 'Today' : diff === 1 ? 'Tomorrow' : diff === -1 ? 'Yesterday' : D(d).toLocaleDateString('en-AU', { weekday: 'long' });
 }
 function mRow(a, setDay) {
-  return `<div class="mact ${isMine(a) ? 'mine' : 'other'} ${done(a) ? 'done' : ''} ${late(a) ? 'late' : ''}">
+  return `<div data-chip="${esc(a.id)}" class="mact ${isMine(a) ? 'mine' : 'other'} ${done(a) ? 'done' : ''} ${late(a) ? 'late' : ''}">
     <button class="tick" data-tick="${esc(a.id)}" aria-label="${done(a) ? 'Reopen' : 'Mark complete'}">✓</button>
-    <div class="cbody"><span class="ct" data-etitle="${esc(a.id)}">${esc(a.title)}</span><small>${esc(shortName(a.owner))}${a.project ? ' · ' + esc(a.project) : ''}${late(a) ? ' · was due ' + fmt(a.due) : ''}</small>${detailsToggle(a)}${detailsPanel(a)}
+    <div class="cbody"><span class="ct" data-etitle="${esc(a.id)}">${esc(a.title)}</span><small>${esc(shortName(a.owner))}${a.project ? ' · ' + esc(a.project) : ''}${late(a) ? ' · was due ' + fmt(a.due) : ''} ${detailsToggle(a)}</small>${detailsPanel(a)}
       ${setDay ? `<span class="mbtns"><button class="btn sm" data-setday="${esc(a.id)}">Due ${esc(dayLabel(S.day).toLowerCase() === 'today' ? 'today' : fmt(S.day))}</button></span>` : ''}</div>
     <span class="mside"><button class="cbtn" data-edit="${esc(a.id)}" aria-label="Edit details">✎</button><button class="cbtn del" data-del="${esc(a.id)}" aria-label="Delete">✕</button></span></div>`;
 }
@@ -734,7 +732,12 @@ function bindAfter() {
 }
 document.addEventListener('click', e => {
   const t = e.target.closest('[data-expand],[data-firem],[data-padda],[data-gadd],[data-gdel],[data-pnav],[data-pnavclose],[data-dd],[data-setday],[data-psel],[data-tick],[data-del],[data-etitle],[data-meeting],[data-back],[data-mtab],[data-who],[data-wk],[data-add],[data-edit],[data-close],[data-savea],[data-ladd],[data-ldel],[data-idel],[data-pdel],[data-pdelok],[data-pdelno],[data-padd],[data-setup]');
-  if (!t) return; const ds = t.dataset;
+  if (!t) {
+    const card = e.target.closest('[data-chip]');
+    if (card && !e.target.closest('.dpanel,button,input,textarea,a,label')) { const id = card.dataset.chip; OPEN_DETAILS.has(id) ? OPEN_DETAILS.delete(id) : OPEN_DETAILS.add(id); render(); const n = document.querySelector(`[data-chip="${id}"] .dadd`); if (n && OPEN_DETAILS.has(id) && !hasDetails(aById(id) || {})) n.focus(); }
+    return;
+  }
+  const ds = t.dataset;
   if (ds.setup) return setupScreen();
   if (ds.dd !== undefined) { const n = +ds.dd; S.day = n === 0 ? TODAY() : skipWeekend(addDays(S.day, n), n); render(); return; }
   if (ds.setday) { const a = aById(ds.setday); if (a) setDue(a, S.day); return; }
@@ -766,7 +769,7 @@ document.addEventListener('click', e => {
   if (ds.padd) return addProject();
 });
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') { layer.innerHTML = ''; document.querySelectorAll('.pdrawer,.pscrim').forEach(el => el.classList.remove('open')); return; }
+  if (e.key === 'Escape') { if (OPEN_DETAILS.size && !layer.innerHTML) { OPEN_DETAILS.clear(); render(); } layer.innerHTML = ''; document.querySelectorAll('.pdrawer,.pscrim').forEach(el => el.classList.remove('open')); return; }
   const t = e.target;
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && !t.closest('input,textarea,select,[contenteditable]')) { e.preventDefault(); undoLast(); return; }
   if (e.key === 'Enter' && t.matches('.mrow')) { location.hash = 'meeting-' + t.dataset.meeting; return; }

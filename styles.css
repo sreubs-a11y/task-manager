@@ -377,3 +377,6 @@ textarea.cedit{width:100%;font:inherit;font-size:inherit;line-height:1.35;paddin
 .fi input[type=text]{flex:1}
 .fi input[type=checkbox]{accent-color:var(--good)}
 .form .fcl{grid-column:1/-1}
+.dhint{color:var(--accent);font-size:.75rem;margin-left:2px}
+.chip,.mact{cursor:pointer}
+.chip .dpanel{cursor:default}
