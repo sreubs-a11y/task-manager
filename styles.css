@@ -32,14 +32,14 @@ textarea{width:100%;resize:vertical}
 
 body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:21;background:var(--surface)}
 .top{position:sticky;top:env(safe-area-inset-top,0px);z-index:20;background:var(--surface);border-bottom:1px solid var(--line)}
-.top-in{max-width:1240px;margin:0 auto;display:flex;align-items:center;gap:20px;padding-block:10px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.top-in{max-width:2200px;margin:0 auto;display:flex;align-items:center;gap:20px;padding-block:10px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
 .brand{font-family:var(--f-display);font-weight:700;font-size:1rem;white-space:nowrap}
 .tabs{display:flex;gap:4px;flex:1;min-width:0;overflow-x:auto}
 .tabs a{padding:7px 14px;border-radius:var(--r);text-decoration:none;color:var(--muted);font-weight:500;white-space:nowrap}
 .tabs a:hover{color:var(--ink);background:var(--sunk)}
 .tabs a.on{background:var(--accent-soft);color:var(--accent)}
 .sample{font-size:.7rem;letter-spacing:.06em;text-transform:uppercase;color:var(--warn);background:var(--warn-soft);padding:3px 8px;border-radius:4px;font-weight:600;white-space:nowrap}
-.page{max-width:1240px;margin:0 auto;padding-block:24px 64px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:flex;flex-direction:column;gap:18px}
+.page{max-width:2200px;margin:0 auto;padding-block:24px 64px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:flex;flex-direction:column;gap:18px}
 .head{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap}
 .head p{margin:4px 0 0;color:var(--muted)}
 .bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
@@ -335,3 +335,11 @@ textarea.cedit{width:100%;font:inherit;font-size:inherit;line-height:1.35;paddin
 .pscrim{position:fixed;inset:0;z-index:45;background:rgba(10,16,20,.38);opacity:0;pointer-events:none;transition:opacity .22s}
 .pscrim.open{opacity:1;pointer-events:auto}
 @media (prefers-reduced-motion:reduce){.pdrawer,.pscrim{transition:none}}
+
+/* use the full width on wide screens */
+.page,.top-in{padding-left:max(24px,env(safe-area-inset-left,0px));padding-right:max(24px,env(safe-area-inset-right,0px))}
+.traybody{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr))}
+.traybody .chip{width:auto}
+.cols{grid-template-columns:minmax(0,1fr) minmax(320px,26%)}
+@media (max-width:1000px){.cols{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:720px){.page,.top-in{padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}}
