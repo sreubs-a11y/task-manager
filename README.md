@@ -6,6 +6,7 @@ A small web app for meetings, actions and project planning. It runs entirely in 
 
 - **Meetings**: every transcript in the `Meetings`, `Monologues` and `Daily Summaries` Drive folders (next to the folder that holds the Sheet), newest first. Records filed before the register existed are marked "Not in register": they open normally, but their actions aren't tracked until they are backfilled. Opening one shows the summary, open points and decisions from the filed Markdown record, the cleaned transcript, and the filing notes (corrections log and Jargon Buster additions). The meeting's actions sit beside it, where you can close them or set due dates.
 - **Actions**: a one-week calendar (weekends optional). Each action has a tick button to complete it (tick again to reopen). Click an action's text to edit it in place; Enter saves, Esc cancels. ✎ opens owner, date and project; ✕ deletes it, with Undo for a few seconds. Deleted actions are only flagged in the Sheet's `deleted` column, never removed, so IDs are never reused. Actions without a date wait in the "Needs a date" tray below; drag one onto a day to date it. Overdue actions show in their own column for the current week.
+- **Action details**: every action can hold free-text details and a checklist, added in the ✎ dialog. Cards with details show a ☰ pill (e.g. "☰ 1/4" for checklist progress); click it to open the details on the card, tick items, or add one with Enter.
 - **Projects**: one card per project, with free-text notes, checklists and that project's open actions as the same mini cards as the calendar (tick, click to edit, ✎, ✕, drag onto a day). **+ Action** adds an action to the project, and the **+** on a group adds one straight into that group. **+ Group** adds a sub-group; drag actions between groups, rename a group by editing its name, ✕ removes it and its actions become ungrouped. Notes and lists save to the Sheet as you type.
 
 - **Undo**: every change to an action (complete, reopen, date, edit, delete) goes on an undo list for the session. The **Undo** button in the top bar steps back one change at a time, most recent first; Ctrl/Cmd+Z does the same outside text boxes.
@@ -69,7 +70,7 @@ Then open <http://localhost:8000>. The origin must be listed in the OAuth client
 
 The app reads columns by header name, so keep row 1 as it is.
 
-- **Actions**: id, title, owner, for, project, raised_in, raised, due, due_note, status (Open/Closed), closed_date, close_note, deleted (TRUE when deleted in the app), group (sub-group on the project card)
+- **Actions**: id, title, owner, for, project, raised_in, raised, due, due_note, status (Open/Closed), closed_date, close_note, deleted (TRUE when deleted in the app), group (sub-group on the project card), notes (free text), checklist (JSON list of [item, done])
 - **History**: date, action_id, event, meeting, evidence
 - **Meetings**: id, date, title, type, series, file_name, file_id, attendees, projects, confidential, source
 - **Decisions**: id, date, meeting, project, text, made_by, status, superseded_by

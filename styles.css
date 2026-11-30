@@ -359,3 +359,21 @@ textarea.cedit{width:100%;font:inherit;font-size:inherit;line-height:1.35;paddin
 .pacts .ph .bar{gap:6px}
 .gplus{font-weight:700;color:var(--accent)}
 .gplus:hover{color:var(--accent)}
+
+/* action details */
+.dtog{align-self:flex-start;margin-top:3px;border:1px solid var(--line);background:var(--surface);color:var(--muted);border-radius:999px;font-size:.7rem;padding:0 8px;line-height:1.6;cursor:pointer}
+.dtog:hover,.dtog.on{color:var(--accent);border-color:var(--accent)}
+.dpanel{margin-top:6px;padding-top:6px;border-top:1px dashed var(--line);display:flex;flex-direction:column;gap:5px;cursor:default}
+.dnotes{font-size:.8rem;color:var(--ink);line-height:1.4}
+.ditems{display:flex;flex-direction:column;gap:3px}
+.ditem{display:flex;gap:6px;align-items:flex-start;font-size:.8rem;line-height:1.35;cursor:pointer}
+.ditem input{margin-top:2px;accent-color:var(--good)}
+.ditem.ticked span{text-decoration:line-through;color:var(--muted)}
+.dadd{font-size:.78rem;padding:3px 6px}
+.fcl{display:flex;flex-direction:column;gap:6px}
+.flbl{font-size:.78rem;color:var(--muted);font-weight:500}
+#f-items{display:flex;flex-direction:column;gap:4px}
+.fi{display:flex;gap:6px;align-items:center}
+.fi input[type=text]{flex:1}
+.fi input[type=checkbox]{accent-color:var(--good)}
+.form .fcl{grid-column:1/-1}

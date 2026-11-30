@@ -113,7 +113,7 @@ const batchValues = data => api(`${SHEETS()}/values:batchUpdate`, { method: 'POS
 
 /* ---------- data ---------- */
 const TABS = ['Actions', 'Meetings', 'Decisions', 'Projects', 'History', 'Meta'];
-const ACTION_COLS = ['id', 'title', 'owner', 'for', 'project', 'raised_in', 'raised', 'due', 'due_note', 'status', 'closed_date', 'close_note', 'deleted', 'group'];
+const ACTION_COLS = ['id', 'title', 'owner', 'for', 'project', 'raised_in', 'raised', 'due', 'due_note', 'status', 'closed_date', 'close_note', 'deleted', 'group', 'notes', 'checklist'];
 const PROJECT_COLS = ['name', 'color', 'notes', 'lists', 'groups'];
 let DB = { actions: [], meetings: [], decisions: [], projects: [], history: [], meta: {}, sheetIds: {}, files: null, allMeetings: [] };
 const mdCache = {};
@@ -177,7 +177,7 @@ function mergeMeetings() {
   DB.allMeetings = DB.meetings.concat(extra);
 }
 const actionRow = a => ACTION_COLS.map(c => a[c] ?? '');
-const saveAction = a => putRow(`Actions!A${a._row}:N${a._row}`, actionRow(a));
+const saveAction = a => putRow(`Actions!A${a._row}:P${a._row}`, actionRow(a));
 const logHistory = (id, event, evidence, meeting) => appendRows('History', [[TODAY(), id, event, meeting || 'manual', evidence || 'Task Manager']]);
 const projectRow = p => [p.name, p.color, p.notes, JSON.stringify(p.lists), JSON.stringify(p.groups || [])];
 const saveProject = p => putRow(`Projects!A${p._row}:E${p._row}`, projectRow(p));
@@ -377,7 +377,7 @@ function chip(a, mode) {
   const cal = mode === 'cal';
   return `<div class="chip ${isMine(a) ? 'mine' : 'other'} ${done(a) ? 'done' : ''} ${late(a) ? 'late' : ''}" draggable="true" data-drag="${esc(a.id)}" data-chip="${esc(a.id)}" tabindex="0">
     <button class="tick" data-tick="${esc(a.id)}" aria-label="${done(a) ? 'Reopen' : 'Mark complete'}" title="${done(a) ? 'Reopen' : 'Mark complete'}">✓</button>
-    <div class="cbody"><span class="ct" data-etitle="${esc(a.id)}" title="Click to edit">${esc(a.title)}</span><small>${esc(shortName(a.owner))}${mode === 'proj' ? (isDate(a.due) ? ' · ' + (late(a) ? 'was due ' : 'due ') + fmt(a.due) : ' · no date') : (a.project ? ' · ' + esc(a.project) : '')}</small></div>
+    <div class="cbody"><span class="ct" data-etitle="${esc(a.id)}" title="Click to edit">${esc(a.title)}</span><small>${esc(shortName(a.owner))}${mode === 'proj' ? (isDate(a.due) ? ' · ' + (late(a) ? 'was due ' : 'due ') + fmt(a.due) : ' · no date') : (a.project ? ' · ' + esc(a.project) : '')}</small>${detailsToggle(a)}${detailsPanel(a)}</div>
     <span class="cact"><button class="cbtn" data-edit="${esc(a.id)}" aria-label="Edit details of ${esc(a.id)}" title="Owner, date, project">✎</button><button class="cbtn del" data-del="${esc(a.id)}" aria-label="Delete ${esc(a.id)}" title="Delete">✕</button></span></div>`;
 }
 function actionsPage() {
@@ -406,6 +406,29 @@ function weekView() {
     ${overdue.length ? `<div class="day over"><header><span>Overdue</span><b>${overdue.length}</b></header><div class="slots">${overdue.map(a => chip(a, 'cal')).join('')}</div></div>` : ''}
     ${days.map((d, i) => `<div class="day ${i > 4 ? 'wkend' : ''} ${d === TODAY() ? 'today' : ''}" data-day="${d}"><header><span>${D(d).toLocaleDateString('en-AU', { weekday: 'short' })}</span><b>${D(d).getDate()}</b></header><div class="slots">${vis.filter(a => a.due === d).map(a => chip(a, 'cal')).join('')}</div></div>`).join('')}
   </div></div>`;
+}
+
+/* ---------- action details: free-text notes and a checklist ---------- */
+const itemsOf = a => { try { const x = JSON.parse(a.checklist || '[]'); return Array.isArray(x) ? x.filter(i => Array.isArray(i) && i[0]) : []; } catch (_) { return []; } };
+const hasDetails = a => !!((a.notes || '').trim() || itemsOf(a).length);
+const OPEN_DETAILS = new Set();
+function detailsToggle(a) {
+  if (!hasDetails(a)) return '';
+  const it = itemsOf(a), n = it.filter(i => i[1]).length;
+  return `<button class="dtog ${OPEN_DETAILS.has(a.id) ? 'on' : ''}" data-expand="${esc(a.id)}" aria-expanded="${OPEN_DETAILS.has(a.id)}" title="Show details">☰ ${it.length ? `${n}/${it.length}` : 'notes'}</button>`;
+}
+function detailsPanel(a) {
+  if (!OPEN_DETAILS.has(a.id) || !hasDetails(a)) return '';
+  const it = itemsOf(a);
+  return `<div class="dpanel">${(a.notes || '').trim() ? `<div class="dnotes">${esc(a.notes).replace(/\n/g, '<br>')}</div>` : ''}
+    ${it.length ? `<div class="ditems">${it.map((i, ix) => `<label class="ditem ${i[1] ? 'ticked' : ''}"><input type="checkbox" data-ctick="${esc(a.id)}:${ix}" ${i[1] ? 'checked' : ''}><span>${esc(i[0])}</span></label>`).join('')}</div>` : ''}
+    <input class="dadd" data-cadd="${esc(a.id)}" placeholder="Add an item, press Enter" aria-label="Add a checklist item"></div>`;
+}
+function setItems(a, items, event) {
+  remember(a, `checklist on “${short(a.title)}”`);
+  a.checklist = items.length ? JSON.stringify(items) : '';
+  render();
+  track(Promise.all([saveAction(a), logHistory(a.id, event)]));
 }
 
 /* ---------- undo: every change to an action can be undone, most recent first ---------- */
@@ -492,6 +515,8 @@ function editAction(id, meetingForNew, preset) {
       <label>Project<input id="f-proj" list="projlist" value="${esc(a.project)}"></label>
       <label>Group<input id="f-group" list="grouplist" value="${esc(a.group || '')}" placeholder="Not grouped"></label>
       <label class="full">From meeting<select id="f-m">${opt('', 'None (added by you)', a.raised_in || '')}${[...DB.meetings].sort((x, y) => (y.date || '').localeCompare(x.date || '')).map(m => opt(m.id, `${fmt(m.date)} · ${m.title}`, a.raised_in || '')).join('')}</select></label>
+      <label class="full">Details<textarea id="f-notes" rows="3" placeholder="Context, sub-points, anything that doesn't belong in the title">${esc(a.notes || '')}</textarea></label>
+      <div class="full fcl"><span class="flbl">Checklist</span><div id="f-items">${itemsOf(a).map(fItem).join('')}</div><input id="f-additem" placeholder="Add an item, press Enter" aria-label="Add a checklist item"></div>
       ${a.due_note ? `<label class="full">What was said about timing<input value="${esc(a.due_note)}" disabled></label>` : ''}
       ${!isNew && done(a) ? `<label class="full">Close note<input id="f-close" value="${esc(a.close_note)}"></label>` : ''}
     </div>
@@ -502,19 +527,25 @@ function editAction(id, meetingForNew, preset) {
   </div>`;
   $('f-title').focus();
 }
+function fItem(i) { return `<div class="fi"><input type="checkbox" ${i[1] ? 'checked' : ''} aria-label="Done"><input type="text" value="${esc(i[0])}" aria-label="Checklist item"><button type="button" class="cbtn del" data-firem="1" aria-label="Remove item">✕</button></div>`; }
 async function submitAction(id) {
   const title = $('f-title').value.trim(); if (!title) { toast('Give the action a name'); return; }
   const v = { title, owner: $('f-owner').value.trim() || 'TBC', for: $('f-for').value.trim(), due: $('f-due').value || '', project: $('f-proj').value.trim(), group: ($('f-group') ? $('f-group').value.trim() : ''), raised_in: $('f-m').value, status: $('f-status').value };
+  const items = [...document.querySelectorAll('#f-items .fi')].map(r => [r.querySelector('input[type=text]').value.trim(), r.querySelector('input[type=checkbox]').checked]).filter(i => i[0]);
+  const pending = $('f-additem').value.trim(); if (pending) items.push([pending, false]);
+  v.notes = $('f-notes').value.trim(); v.checklist = items.length ? JSON.stringify(items) : '';
+  const closeEl = $('f-close'), closeVal = closeEl ? closeEl.value.trim() : null;
   layer.innerHTML = '';
   if (id) {
     const a = aById(id); const changes = [];
     ['title', 'owner', 'for', 'due', 'project', 'group', 'raised_in', 'status'].forEach(k => { if ((a[k] || '') !== (v[k] || '')) changes.push(`${k === 'raised_in' ? 'Meeting' : k[0].toUpperCase() + k.slice(1)}: ${a[k] || 'none'} → ${v[k] || 'none'}`); });
-    const closeEl = $('f-close');
+    if ((a.notes || '') !== v.notes || (a.checklist || '') !== v.checklist) changes.push('Details updated');
     if (v.status === 'Closed' && a.status !== 'Closed') { v.closed_date = TODAY(); v.close_note = 'Closed in Task Manager'; }
     if (v.status === 'Open') { v.closed_date = ''; v.close_note = ''; }
     if (changes.length || closeEl) remember(a, `edit to “${short(a.title)}”`);
     Object.assign(a, v);
-    if (closeEl && v.status === 'Closed') a.close_note = closeEl.value.trim() || a.close_note;
+    if (closeVal !== null && v.status === 'Closed') a.close_note = closeVal || a.close_note;
+    if (hasDetails(a)) OPEN_DETAILS.add(a.id);
     render(); toast('Saved', changes.length ? undoLast : null);
     if (changes.length || closeEl) track(Promise.all([saveAction(a), ...(changes.length ? [logHistory(a.id, changes.join('; '))] : [])]));
     return;
@@ -608,7 +639,7 @@ function dayLabel(d) {
 function mRow(a, setDay) {
   return `<div class="mact ${isMine(a) ? 'mine' : 'other'} ${done(a) ? 'done' : ''} ${late(a) ? 'late' : ''}">
     <button class="tick" data-tick="${esc(a.id)}" aria-label="${done(a) ? 'Reopen' : 'Mark complete'}">✓</button>
-    <div class="cbody"><span class="ct" data-etitle="${esc(a.id)}">${esc(a.title)}</span><small>${esc(shortName(a.owner))}${a.project ? ' · ' + esc(a.project) : ''}${late(a) ? ' · was due ' + fmt(a.due) : ''}</small>
+    <div class="cbody"><span class="ct" data-etitle="${esc(a.id)}">${esc(a.title)}</span><small>${esc(shortName(a.owner))}${a.project ? ' · ' + esc(a.project) : ''}${late(a) ? ' · was due ' + fmt(a.due) : ''}</small>${detailsToggle(a)}${detailsPanel(a)}
       ${setDay ? `<span class="mbtns"><button class="btn sm" data-setday="${esc(a.id)}">Due ${esc(dayLabel(S.day).toLowerCase() === 'today' ? 'today' : fmt(S.day))}</button></span>` : ''}</div>
     <span class="mside"><button class="cbtn" data-edit="${esc(a.id)}" aria-label="Edit details">✎</button><button class="cbtn del" data-del="${esc(a.id)}" aria-label="Delete">✕</button></span></div>`;
 }
@@ -702,11 +733,13 @@ function bindAfter() {
   });
 }
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-padda],[data-gadd],[data-gdel],[data-pnav],[data-pnavclose],[data-dd],[data-setday],[data-psel],[data-tick],[data-del],[data-etitle],[data-meeting],[data-back],[data-mtab],[data-who],[data-wk],[data-add],[data-edit],[data-close],[data-savea],[data-ladd],[data-ldel],[data-idel],[data-pdel],[data-pdelok],[data-pdelno],[data-padd],[data-setup]');
+  const t = e.target.closest('[data-expand],[data-firem],[data-padda],[data-gadd],[data-gdel],[data-pnav],[data-pnavclose],[data-dd],[data-setday],[data-psel],[data-tick],[data-del],[data-etitle],[data-meeting],[data-back],[data-mtab],[data-who],[data-wk],[data-add],[data-edit],[data-close],[data-savea],[data-ladd],[data-ldel],[data-idel],[data-pdel],[data-pdelok],[data-pdelno],[data-padd],[data-setup]');
   if (!t) return; const ds = t.dataset;
   if (ds.setup) return setupScreen();
   if (ds.dd !== undefined) { const n = +ds.dd; S.day = n === 0 ? TODAY() : skipWeekend(addDays(S.day, n), n); render(); return; }
   if (ds.setday) { const a = aById(ds.setday); if (a) setDue(a, S.day); return; }
+  if (ds.expand) { OPEN_DETAILS.has(ds.expand) ? OPEN_DETAILS.delete(ds.expand) : OPEN_DETAILS.add(ds.expand); render(); return; }
+  if (ds.firem) { t.closest('.fi').remove(); return; }
   if (ds.padda) { const p = P(ds.padda); if (p) editAction(null, null, { project: p.name, group: ds.pgroup || '' }); return; }
   if (ds.gadd) { const p = P(ds.gadd); if (p) addGroup(p); return; }
   if (ds.gdel) { const [r, gi] = ds.gdel.split(':'); const p = P(r); if (p) deleteGroup(p, +gi); return; }
@@ -739,6 +772,8 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && t.matches('.mrow')) { location.hash = 'meeting-' + t.dataset.meeting; return; }
   if (e.key === 'Enter' && t.matches('.chip')) { const el = t.querySelector('[data-etitle]'); if (el) startTitleEdit(el); return; }
   if (e.key === 'Enter' && t.dataset.grename) { t.blur(); return; }
+  if (e.key === 'Enter' && t.id === 'f-additem') { e.preventDefault(); const v = t.value.trim(); if (v) { $('f-items').insertAdjacentHTML('beforeend', fItem([v, false])); t.value = ''; } return; }
+  if (e.key === 'Enter' && t.dataset.cadd) { const v = t.value.trim(); const a = aById(t.dataset.cadd); if (!v || !a) return; setItems(a, itemsOf(a).concat([[v, false]]), `Checklist item added: ${v}`); const n = document.querySelector(`[data-cadd="${a.id}"]`); if (n) n.focus(); return; }
   if (e.key === 'Enter' && t.dataset.iadd !== undefined) {
     const v = t.value.trim(); if (!v) return; const [r, l] = t.dataset.iadd.split(':'); const p = P(r);
     p.lists[+l].items = p.lists[+l].items || []; p.lists[+l].items.push([v, false]); render(); track(saveProject(p));
@@ -748,6 +783,7 @@ document.addEventListener('keydown', e => {
 });
 document.addEventListener('change', e => {
   const t = e.target, ds = t.dataset;
+  if (ds.ctick) { const [id, ix] = ds.ctick.split(':'); const a = aById(id); if (!a) return; const it = itemsOf(a); if (!it[+ix]) return; it[+ix][1] = t.checked; setItems(a, it, `Checklist item ${t.checked ? 'ticked' : 'unticked'}: ${it[+ix][0]}`); return; }
   if (ds.done) { const a = aById(ds.done); if (a) setClosed(a, t.checked); return; }
   if (ds.due) { const a = aById(ds.due); if (a) setDue(a, t.value); return; }
   if (ds.itick) { const [r, l, i] = ds.itick.split(':'); const p = P(r); p.lists[+l].items[+i][1] = t.checked; render(); track(saveProject(p)); return; }
