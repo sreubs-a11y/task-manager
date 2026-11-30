@@ -477,9 +477,9 @@ function startTitleEdit(el) {
   ta.addEventListener('blur', () => finish(true));
   ['click', 'pointerdown', 'mousedown'].forEach(t => ta.addEventListener(t, e => e.stopPropagation()));
 }
-function editAction(id, meetingForNew) {
+function editAction(id, meetingForNew, preset) {
   const isNew = !id;
-  const a = isNew ? { title: '', owner: CFG.me, for: '', raised_in: meetingForNew || '', project: meetingForNew ? ((mById(meetingForNew) || {}).projects || '').split(';')[0].trim() : '', due: isMobile() && S.tab === 'actions' && !meetingForNew ? S.day : '', due_note: '', status: 'Open' } : aById(id);
+  const a = isNew ? { title: '', owner: CFG.me, for: '', raised_in: meetingForNew || '', group: (preset && preset.group) || '', project: preset ? preset.project : meetingForNew ? ((mById(meetingForNew) || {}).projects || '').split(';')[0].trim() : '', due: isMobile() && S.tab === 'actions' && !meetingForNew ? S.day : '', due_note: '', status: 'Open' } : aById(id);
   const opt = (v, l, c) => `<option value="${esc(v)}" ${c === v ? 'selected' : ''}>${esc(l)}</option>`;
   layer.innerHTML = `<div class="scrim" data-close="1"></div><div class="modal" role="dialog" aria-label="${isNew ? 'Add action' : 'Edit action'}">
     <div class="bar" style="justify-content:space-between"><h2>${isNew ? 'Add action' : esc(a.id)}</h2><button class="btn sm" data-close="1" aria-label="Close">✕</button></div>
@@ -560,10 +560,10 @@ function projectActions(p, acts) {
   const loose = acts.filter(a => !groups.includes(a.group || ''));
   const zone = (g, list) => `<div class="gzone" data-gdrop="${k}" data-gname="${esc(g)}">${sortA(list).map(a => chip(a, 'proj')).join('') || '<div class="gempty">Drag actions here</div>'}</div>`;
   return `<div class="pacts">
-    <div class="ph"><span class="lbl">Open actions <span class="acount">${acts.length}</span></span><button class="btn sm" data-gadd="${k}">+ Group</button></div>
+    <div class="ph"><span class="lbl">Open actions <span class="acount">${acts.length}</span></span><span class="bar"><button class="btn sm pri" data-padda="${k}">+ Action</button><button class="btn sm" data-gadd="${k}">+ Group</button></span></div>
     ${groups.length ? `<div class="pgroup"><div class="gh"><span class="gname-static">Not grouped</span><span class="acount">${loose.length}</span></div>${zone('', loose)}</div>` : zone('', loose)}
     ${groups.map((g, gi) => { const list = acts.filter(a => (a.group || '') === g); return `<div class="pgroup">
-      <div class="gh"><input class="gname" value="${esc(g)}" data-grename="${k}:${gi}" aria-label="Group name"><span class="acount">${list.length}</span><button class="btn ghost sm" data-gdel="${k}:${gi}" aria-label="Delete group" title="Delete group (its actions become ungrouped)">✕</button></div>
+      <div class="gh"><input class="gname" value="${esc(g)}" data-grename="${k}:${gi}" aria-label="Group name"><span class="acount">${list.length}</span><button class="btn ghost sm gplus" data-padda="${k}" data-pgroup="${esc(g)}" aria-label="Add an action to ${esc(g)}" title="Add an action to this group">+</button><button class="btn ghost sm" data-gdel="${k}:${gi}" aria-label="Delete group" title="Delete group (its actions become ungrouped)">✕</button></div>
       ${zone(g, list)}</div>`; }).join('')}
   </div>`;
 }
@@ -702,11 +702,12 @@ function bindAfter() {
   });
 }
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-gadd],[data-gdel],[data-pnav],[data-pnavclose],[data-dd],[data-setday],[data-psel],[data-tick],[data-del],[data-etitle],[data-meeting],[data-back],[data-mtab],[data-who],[data-wk],[data-add],[data-edit],[data-close],[data-savea],[data-ladd],[data-ldel],[data-idel],[data-pdel],[data-pdelok],[data-pdelno],[data-padd],[data-setup]');
+  const t = e.target.closest('[data-padda],[data-gadd],[data-gdel],[data-pnav],[data-pnavclose],[data-dd],[data-setday],[data-psel],[data-tick],[data-del],[data-etitle],[data-meeting],[data-back],[data-mtab],[data-who],[data-wk],[data-add],[data-edit],[data-close],[data-savea],[data-ladd],[data-ldel],[data-idel],[data-pdel],[data-pdelok],[data-pdelno],[data-padd],[data-setup]');
   if (!t) return; const ds = t.dataset;
   if (ds.setup) return setupScreen();
   if (ds.dd !== undefined) { const n = +ds.dd; S.day = n === 0 ? TODAY() : skipWeekend(addDays(S.day, n), n); render(); return; }
   if (ds.setday) { const a = aById(ds.setday); if (a) setDue(a, S.day); return; }
+  if (ds.padda) { const p = P(ds.padda); if (p) editAction(null, null, { project: p.name, group: ds.pgroup || '' }); return; }
   if (ds.gadd) { const p = P(ds.gadd); if (p) addGroup(p); return; }
   if (ds.gdel) { const [r, gi] = ds.gdel.split(':'); const p = P(r); if (p) deleteGroup(p, +gi); return; }
   if (ds.pnav || ds.pnavclose) { const open = !!ds.pnav; document.querySelectorAll('.pdrawer,.pscrim').forEach(el => el.classList.toggle('open', open)); const b = document.querySelector('.pmenu'); if (b) b.setAttribute('aria-expanded', String(open)); return; }

@@ -356,3 +356,6 @@ textarea.cedit{width:100%;font:inherit;font-size:inherit;line-height:1.35;paddin
 .gname,.gname-static{flex:1;min-width:0;font-weight:600;font-size:.8rem;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);border:1px solid transparent;background:none;padding:2px 4px;border-radius:4px}
 .gname:hover,.gname:focus{border-color:var(--line);color:var(--ink)}
 .pcard .chip{font-size:.8rem}
+.pacts .ph .bar{gap:6px}
+.gplus{font-weight:700;color:var(--accent)}
+.gplus:hover{color:var(--accent)}
