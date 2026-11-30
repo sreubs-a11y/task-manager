@@ -211,6 +211,7 @@ const shortName = n => !n ? 'Unassigned' : (meName() && n.trim().toLowerCase() =
 const NAV = [['meetings', 'Meetings'], ['actions', 'Actions']];
 const NAV_MOBILE = [['actions', 'Day'], ['projects', 'Projects'], ['meetings', 'Meetings']];
 function render() {
+  const keepX = window.scrollX, keepY = window.scrollY; // redraws must not move the view
   const nav = isMobile() ? NAV_MOBILE : NAV;
   const cur = S.tab === 'projects' && !isMobile() ? 'actions' : S.tab;
   $('tabs').innerHTML = nav.map(([k, l]) => `<a href="#${k}" class="${cur === k ? 'on' : ''}">${l}</a>`).join('');
@@ -221,6 +222,7 @@ function render() {
   else if (isMobile()) view.innerHTML = S.tab === 'projects' ? mobileProjects() : mobileDay();
   else view.innerHTML = actionsPage();
   bindAfter();
+  if (window.scrollY !== keepY || window.scrollX !== keepX) window.scrollTo(keepX, keepY);
 }
 MOBILE.addEventListener('change', () => { if (DB.sheetIds.Actions !== undefined) render(); });
 function route() {
@@ -743,7 +745,7 @@ document.addEventListener('click', e => {
   const t = e.target.closest('[data-qdue],[data-expand],[data-firem],[data-padda],[data-gadd],[data-gdel],[data-pnav],[data-pnavclose],[data-dd],[data-setday],[data-psel],[data-tick],[data-del],[data-etitle],[data-meeting],[data-back],[data-mtab],[data-who],[data-wk],[data-add],[data-edit],[data-close],[data-savea],[data-ladd],[data-ldel],[data-idel],[data-pdel],[data-pdelok],[data-pdelno],[data-padd],[data-setup]');
   if (!t) {
     const card = e.target.closest('[data-chip]');
-    if (card && !e.target.closest('.dpanel,button,input,textarea,a,label')) { const id = card.dataset.chip; OPEN_DETAILS.has(id) ? OPEN_DETAILS.delete(id) : OPEN_DETAILS.add(id); render(); const n = document.querySelector(`[data-chip="${id}"] .dadd`); if (n && OPEN_DETAILS.has(id) && !hasDetails(aById(id) || {})) n.focus(); }
+    if (card && !e.target.closest('.dpanel,button,input,textarea,a,label')) { const id = card.dataset.chip; OPEN_DETAILS.has(id) ? OPEN_DETAILS.delete(id) : OPEN_DETAILS.add(id); render(); const n = document.querySelector(`[data-chip="${id}"] .dadd`); if (n && OPEN_DETAILS.has(id) && !hasDetails(aById(id) || {})) n.focus({ preventScroll: true }); }
     return;
   }
   const ds = t.dataset;
@@ -786,11 +788,11 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && t.matches('.chip')) { const el = t.querySelector('[data-etitle]'); if (el) startTitleEdit(el); return; }
   if (e.key === 'Enter' && t.dataset.grename) { t.blur(); return; }
   if (e.key === 'Enter' && t.id === 'f-additem') { e.preventDefault(); const v = t.value.trim(); if (v) { $('f-items').insertAdjacentHTML('beforeend', fItem([v, false])); t.value = ''; } return; }
-  if (e.key === 'Enter' && t.dataset.cadd) { const v = t.value.trim(); const a = aById(t.dataset.cadd); if (!v || !a) return; setItems(a, itemsOf(a).concat([[v, false]]), `Checklist item added: ${v}`); const n = document.querySelector(`[data-cadd="${a.id}"]`); if (n) n.focus(); return; }
+  if (e.key === 'Enter' && t.dataset.cadd) { const v = t.value.trim(); const a = aById(t.dataset.cadd); if (!v || !a) return; setItems(a, itemsOf(a).concat([[v, false]]), `Checklist item added: ${v}`); const n = document.querySelector(`[data-cadd="${a.id}"]`); if (n) n.focus({ preventScroll: true }); return; }
   if (e.key === 'Enter' && t.dataset.iadd !== undefined) {
     const v = t.value.trim(); if (!v) return; const [r, l] = t.dataset.iadd.split(':'); const p = P(r);
     p.lists[+l].items = p.lists[+l].items || []; p.lists[+l].items.push([v, false]); render(); track(saveProject(p));
-    const n = document.querySelector(`[data-iadd="${r}:${l}"]`); if (n) n.focus(); return;
+    const n = document.querySelector(`[data-iadd="${r}:${l}"]`); if (n) n.focus({ preventScroll: true }); return;
   }
   if (e.key === 'Enter' && t.id && t.id.startsWith('f-') && t.tagName === 'INPUT') { const b = document.querySelector('[data-savea]'); if (b) submitAction(b.dataset.savea || null); }
 });
