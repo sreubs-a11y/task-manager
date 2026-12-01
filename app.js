@@ -1,17 +1,17 @@
 /* Task Manager
- * Static app (GitHub Pages). Signs in with Google in the browser and reads/writes
- * the "Close-Out Register" Google Sheet and the filed transcripts in Google Drive
- * directly through Google's APIs. No server, no secrets in this file.
+ * Static app (GitHub Pages). Signs in with Google once, then reads and writes the
+ * Task Manager Google Sheet and the filed transcripts through a small Apps Script
+ * backend bound to the Sheet (backend/Code.gs). The backend issues a long-lived
+ * session, so there is no hourly re-login. No secrets in this file.
  */
 (function () {
 'use strict';
 
 /* ---------- config (kept in this browser only) ---------- */
-const SCOPES = 'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.readonly';
 const CFG_KEY = 'tm-config';
 function loadCfg() { try { return JSON.parse(localStorage.getItem(CFG_KEY) || '{}'); } catch (_) { return {}; } }
 function saveCfg(c) { try { localStorage.setItem(CFG_KEY, JSON.stringify(c)); } catch (_) {} }
-const DEFAULTS = Object.assign({ clientId: '', sheetId: '', me: '' }, window.TM_DEFAULTS || {});
+const DEFAULTS = Object.assign({ backendUrl: '', clientId: '', me: '' }, window.TM_DEFAULTS || {});
 let CFG = Object.assign({}, DEFAULTS);
 Object.entries(loadCfg()).forEach(([k, v]) => { if (v) CFG[k] = v; });
 
@@ -48,74 +48,45 @@ function track(p) {
     });
 }
 
-/* ---------- Google sign-in ----------
- * Google gives a browser-only app a one-hour access token and no refresh token.
- * To avoid signing in again every hour, the token is kept in this browser and
- * renewed quietly on your next click once it is close to expiry (Google allows a
- * renewal without the consent screen because you have already approved the app).
- */
-let token = null, tokenExp = 0, tokenClient = null, tokenWaiters = [], renewing = null;
-try { const t = JSON.parse(localStorage.getItem('tm-token') || 'null'); if (t && t.exp > Date.now() + 60000) { token = t.token; tokenExp = t.exp; } } catch (_) {}
-const hint = () => { try { return localStorage.getItem('tm-hint') || ''; } catch (_) { return ''; } };
-function gisReady() {
-  return new Promise(res => { const chk = () => (window.google && google.accounts && google.accounts.oauth2) ? res() : setTimeout(chk, 100); chk(); });
-}
-async function initTokenClient() {
-  await gisReady();
-  tokenClient = google.accounts.oauth2.initTokenClient({
-    client_id: CFG.clientId, scope: SCOPES,
-    callback: r => {
-      if (r.error) { tokenWaiters.splice(0).forEach(w => w.rej(new Error(r.error_description || r.error))); return; }
-      token = r.access_token; tokenExp = Date.now() + (r.expires_in - 60) * 1000;
-      try { localStorage.setItem('tm-token', JSON.stringify({ token, exp: tokenExp })); } catch (_) {}
-      tokenWaiters.splice(0).forEach(w => w.res(token));
-    },
-    error_callback: e => tokenWaiters.splice(0).forEach(w => w.rej(new Error(e.message || e.type || 'Sign-in cancelled')))
-  });
-}
-function signIn(prompt) {
-  return new Promise((res, rej) => { tokenWaiters.push({ res, rej }); tokenClient.requestAccessToken(Object.assign({ prompt }, hint() ? { login_hint: hint() } : {})); });
-}
-const signedIn = () => token && Date.now() < tokenExp;
-/* renew from inside a click or key press, so the browser allows Google's sign-in window */
-function renewOnGesture() {
-  if (!tokenClient || renewing || !hint()) return;
-  if (token && tokenExp - Date.now() > 10 * 60 * 1000) return;
-  renewing = signIn('').catch(() => null).finally(() => { renewing = null; });
-}
-document.addEventListener('pointerdown', renewOnGesture, true);
-document.addEventListener('keydown', renewOnGesture, true);
-
-/* ---------- Google APIs ---------- */
+/* ---------- sign-in: Google once, then a session from our backend ---------- */
 class AuthError extends Error {}
-/* writes go to Google one at a time, in the order they were made, so a quick
-   change-then-undo can never land in the wrong order */
+const SESSION_KEY = 'tm-session';
+const getSession = () => { try { return localStorage.getItem(SESSION_KEY) || ''; } catch (_) { return ''; } };
+const setSession = v => { try { v ? localStorage.setItem(SESSION_KEY, v) : localStorage.removeItem(SESSION_KEY); } catch (_) {} };
+const signedIn = () => !!getSession();
+function gisReady() {
+  return new Promise(res => { const chk = () => (window.google && google.accounts && google.accounts.id) ? res() : setTimeout(chk, 100); chk(); });
+}
+
+/* ---------- backend calls ----------
+   Writes go one at a time, in the order they were made, so a quick
+   change-then-undo can never land in the wrong order. */
+const READS = new Set(['load', 'files', 'file', 'config']);
 let writeChain = Promise.resolve();
-function api(url, opts = {}) {
-  if (!opts.method || opts.method === 'GET') return rawApi(url, opts);
-  const run = () => rawApi(url, opts);
+function backend(action, data = {}) {
+  if (READS.has(action)) return callBackend(action, data);
+  const run = () => callBackend(action, data);
   const p = writeChain.then(run, run);
   writeChain = p.catch(() => {});
   return p;
 }
-async function rawApi(url, opts = {}) {
-  if (!signedIn() && renewing) await renewing;
-  if (!signedIn()) throw new AuthError('Signed out');
-  const r = await fetch(url, Object.assign({}, opts, { headers: Object.assign({ Authorization: 'Bearer ' + token }, opts.body ? { 'Content-Type': 'application/json' } : {}) }));
-  if (r.status === 401) { token = null; throw new AuthError('Session expired'); }
-  if (!r.ok) { let msg = r.status + ''; try { msg = (await r.json()).error.message; } catch (_) {} throw new Error(msg); }
-  return (r.headers.get('content-type') || '').includes('json') ? r.json() : r.text();
+async function callBackend(action, data) {
+  if (!CFG.backendUrl) throw new Error('No backend link set');
+  let r;
+  try { r = await fetch(CFG.backendUrl, { method: 'POST', body: JSON.stringify(Object.assign({ action, session: getSession() }, data)) }); }
+  catch (_) { throw new Error("Can't reach the backend. Check your connection."); }
+  let j; try { j = await r.json(); } catch (_) { throw new Error("The backend link doesn't look right: it should be the web app URL ending in /exec."); }
+  if (!j.ok) { if (j.code === 'auth') { setSession(''); throw new AuthError(j.error); } throw new Error(j.error || 'Something went wrong'); }
+  return j;
 }
-const SHEETS = () => `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(CFG.sheetId)}`;
-const putRow = (range, row) => api(`${SHEETS()}/values/${encodeURIComponent(range)}?valueInputOption=RAW`, { method: 'PUT', body: JSON.stringify({ values: [row] }) });
-const appendRows = (tab, rows) => api(`${SHEETS()}/values/${encodeURIComponent(tab + '!A1')}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, { method: 'POST', body: JSON.stringify({ values: rows }) });
-const batchValues = data => api(`${SHEETS()}/values:batchUpdate`, { method: 'POST', body: JSON.stringify({ valueInputOption: 'RAW', data }) });
+const putRow = (range, row) => backend('update', { range, values: [row] });
+const appendRows = (tab, rows) => backend('append', { tab, rows });
+const batchValues = data => backend('batch', { data });
 
 /* ---------- data ---------- */
-const TABS = ['Actions', 'Meetings', 'Decisions', 'Projects', 'History', 'Meta'];
-const ACTION_COLS = ['id', 'title', 'owner', 'for', 'project', 'raised_in', 'raised', 'due', 'due_note', 'status', 'closed_date', 'close_note', 'deleted', 'group', 'notes', 'checklist'];
+const ACTION_COLS = ['id', 'title', 'owner', 'for', 'project', 'raised_in', 'raised', 'due', 'due_note', 'status', 'closed_date', 'close_note', 'deleted', 'group', 'notes', 'checklist', 'inbox'];
 const PROJECT_COLS = ['name', 'color', 'notes', 'lists', 'groups'];
-let DB = { actions: [], meetings: [], decisions: [], projects: [], history: [], meta: {}, sheetIds: {}, files: null, allMeetings: [] };
+let DB = { actions: [], meetings: [], decisions: [], projects: [], history: [], meta: {}, schedule: [], loaded: false, files: null, allMeetings: [] };
 const mdCache = {};
 
 function toObjs(values) {
@@ -124,50 +95,22 @@ function toObjs(values) {
   return values.slice(1).map((r, i) => { const o = { _row: i + 2 }; head.forEach((h, j) => { o[h] = r[j] == null ? '' : String(r[j]); }); return o; }).filter(o => Object.keys(o).some(k => k !== '_row' && o[k] !== ''));
 }
 async function loadAll() {
-  const q = TABS.map(t => 'ranges=' + encodeURIComponent(t)).join('&');
-  const [vals, meta] = await Promise.all([
-    api(`${SHEETS()}/values:batchGet?${q}&valueRenderOption=FORMATTED_VALUE`),
-    api(`${SHEETS()}?fields=sheets.properties(sheetId,title)`)
-  ]);
-  const by = {}; vals.valueRanges.forEach((vr, i) => { by[TABS[i]] = toObjs(vr.values); });
-  DB.actions = by.Actions.filter(a => String(a.deleted).toUpperCase() !== 'TRUE').map(a => Object.assign(a, { status: a.status === 'Closed' ? 'Closed' : 'Open' }));
-  DB.meetings = by.Meetings;
-  DB.decisions = by.Decisions;
-  DB.history = by.History;
+  const { tabs } = await backend('load');
+  const by = {}; Object.keys(tabs).forEach(t => { by[t] = toObjs(tabs[t]); });
+  DB.actions = (by.Actions || []).filter(a => String(a.deleted).toUpperCase() !== 'TRUE').map(a => Object.assign(a, { status: a.status === 'Closed' ? 'Closed' : 'Open' }));
+  DB.meetings = by.Meetings || [];
+  DB.decisions = by.Decisions || [];
+  DB.history = by.History || [];
   const arr = v => { try { const x = JSON.parse(v || '[]'); return Array.isArray(x) ? x : []; } catch (_) { return []; } };
-  DB.projects = by.Projects.map(p => Object.assign(p, { lists: arr(p.lists), groups: arr(p.groups).map(String) }));
-  DB.meta = {}; by.Meta.forEach(r => { DB.meta[r.key] = { value: r.value, row: r._row }; });
-  DB.sheetIds = {}; meta.sheets.forEach(s => { DB.sheetIds[s.properties.title] = s.properties.sheetId; });
-  if (!hint()) { try { const me = await api('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)'); localStorage.setItem('tm-hint', me.user.emailAddress); } catch (_) {} }
-  if (!DB.files) { try { DB.files = await listTranscriptFiles(); } catch (e) { console.error(e); DB.files = []; toast('Could not list the transcripts in Drive: ' + e.message); } }
+  DB.projects = (by.Projects || []).map(p => Object.assign(p, { lists: arr(p.lists), groups: arr(p.groups).map(String) }));
+  DB.meta = {}; (by.Meta || []).forEach(r => { DB.meta[r.key] = { value: r.value, row: r._row }; });
+  DB.schedule = (by.Schedule || []).filter(r => isDate(r.date) && r.project);
+  if (!DB.files) { try { DB.files = (await backend('files')).files; } catch (e) { console.error(e); DB.files = []; toast('Could not list the transcripts in Drive: ' + e.message); } }
   mergeMeetings();
+  DB.loaded = true;
   setStatus('', 'Up to date');
 }
 
-/* Every transcript in the Drive folders next to the Sheet's folder, whether or not it is in the register.
-   Layout: Transcripts/ { Transcript System/ (this Sheet), Meetings/, Monologues/, Daily Summaries/ } */
-const DRIVE = 'https://www.googleapis.com/drive/v3/files';
-const FOLDER_TYPE = { meetings: 'meeting', monologues: 'monologue', 'daily summaries': 'debrief', 'daily summary': 'debrief' };
-async function driveList(q, fields) {
-  let out = [], pageToken = '';
-  do {
-    const r = await api(`${DRIVE}?q=${encodeURIComponent(q)}&fields=${encodeURIComponent('nextPageToken,files(' + fields + ')')}&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true${pageToken ? '&pageToken=' + encodeURIComponent(pageToken) : ''}`);
-    out = out.concat(r.files || []); pageToken = r.nextPageToken || '';
-  } while (pageToken);
-  return out;
-}
-async function listTranscriptFiles() {
-  const sheet = await api(`${DRIVE}/${encodeURIComponent(CFG.sheetId)}?fields=parents&supportsAllDrives=true`);
-  const systemFolder = (sheet.parents || [])[0]; if (!systemFolder) return [];
-  const sys = await api(`${DRIVE}/${encodeURIComponent(systemFolder)}?fields=parents&supportsAllDrives=true`);
-  const root = (sys.parents || [])[0]; if (!root) return [];
-  const folders = (await driveList(`'${root}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`, 'id,name'))
-    .filter(f => f.id !== systemFolder && FOLDER_TYPE[f.name.trim().toLowerCase()]);
-  if (!folders.length) return [];
-  const byId = {}; folders.forEach(f => { byId[f.id] = FOLDER_TYPE[f.name.trim().toLowerCase()]; });
-  const files = await driveList(`(${folders.map(f => `'${f.id}' in parents`).join(' or ')}) and trashed = false and name contains '.md'`, 'id,name,parents');
-  return files.filter(f => /\.md$/i.test(f.name)).map(f => Object.assign(f, { type: byId[(f.parents || []).find(p => byId[p])] || 'meeting' }));
-}
 function mergeMeetings() {
   const known = new Set(DB.meetings.map(m => m.file_id).filter(Boolean));
   const extra = (DB.files || []).filter(f => !known.has(f.id)).map(f => {
@@ -177,17 +120,13 @@ function mergeMeetings() {
   DB.allMeetings = DB.meetings.concat(extra);
 }
 const actionRow = a => ACTION_COLS.map(c => a[c] ?? '');
-const saveAction = a => putRow(`Actions!A${a._row}:P${a._row}`, actionRow(a));
+const saveAction = a => putRow(`Actions!A${a._row}:Q${a._row}`, actionRow(a));
 const logHistory = (id, event, evidence, meeting) => appendRows('History', [[TODAY(), id, event, meeting || 'manual', evidence || 'Task Manager']]);
 const projectRow = p => [p.name, p.color, p.notes, JSON.stringify(p.lists), JSON.stringify(p.groups || [])];
 const saveProject = p => putRow(`Projects!A${p._row}:E${p._row}`, projectRow(p));
 
 async function nextId(key, prefix, width) {
-  const r = await api(`${SHEETS()}/values/Meta!A:B?valueRenderOption=UNFORMATTED_VALUE`);
-  const rows = r.values || []; const idx = rows.findIndex(x => x[0] === key);
-  if (idx < 1) throw new Error(`Meta tab has no ${key} row`);
-  const n = parseInt(rows[idx][1], 10) || 1;
-  await putRow(`Meta!B${idx + 1}`, [n + 1]);
+  const { n } = await backend('nextId', { key });
   return prefix + String(n).padStart(width, '0');
 }
 
@@ -202,6 +141,11 @@ const done = a => a.status === 'Closed';
 const meName = () => (CFG.me || '').trim().toLowerCase();
 const isMine = a => meName() && (a.owner || '').trim().toLowerCase() === meName();
 const late = a => !done(a) && isDate(a.due) && a.due < TODAY();
+/* Inbox: new actions wait here until you file them onto a day or a project.
+   An open action with neither a date nor a project also lives here, so nothing gets lost. */
+const flagged = v => String(v || '').toUpperCase() === 'TRUE';
+const inInbox = a => !done(a) && (flagged(a.inbox) || (!isDate(a.due) && !a.project));
+const filed = a => !inInbox(a);
 const whoOk = a => S.who === 'all' || (S.who === 'mine' ? isMine(a) : !isMine(a));
 const projectNames = () => [...new Set([...DB.projects.map(p => p.name), ...DB.actions.map(a => a.project)].filter(Boolean))].sort();
 const people = () => [...new Set([CFG.me, ...DB.actions.flatMap(a => [a.owner, a.for]), ...DB.meetings.flatMap(m => (m.attendees || '').split(';'))].map(s => (s || '').trim()).filter(s => s && s !== 'TBC'))].sort();
@@ -224,7 +168,7 @@ function render() {
   bindAfter();
   if (window.scrollY !== keepY || window.scrollX !== keepX) window.scrollTo(keepX, keepY);
 }
-MOBILE.addEventListener('change', () => { if (DB.sheetIds.Actions !== undefined) render(); });
+MOBILE.addEventListener('change', () => { if (DB.loaded) render(); });
 function route() {
   const h = decodeURIComponent(location.hash.slice(1));
   if (h.startsWith('meeting-')) { S.tab = 'meetings'; S.meeting = h.slice(8); S.mtab = 'notes'; }
@@ -238,44 +182,54 @@ function setupScreen(msg) {
   view.innerHTML = `<div class="center"><form class="card-box" id="setupForm">
     <h1>Set up Task Manager</h1>
     <p>These settings stay in this browser. The README explains where to find each one.</p>
+    <label>Backend link<input id="s-url" required value="${esc(CFG.backendUrl)}" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"></label>
     <label>Google OAuth client ID<input id="s-client" required value="${esc(CFG.clientId)}" placeholder="…apps.googleusercontent.com" autocomplete="off"></label>
-    <label>Register Sheet ID<input id="s-sheet" required value="${esc(CFG.sheetId)}" placeholder="From the Sheet's URL, between /d/ and /edit" autocomplete="off"></label>
     <label>Your name, exactly as it appears as an owner<input id="s-me" required value="${esc(CFG.me)}" placeholder="First Last" autocomplete="off"></label>
     ${msg ? `<div class="err">${esc(msg)}</div>` : ''}
-    <div class="bar" style="justify-content:flex-end">${CFG.clientId && CFG.sheetId ? '<button type="button" class="btn" id="s-cancel">Cancel</button>' : ''}<button class="btn pri">Save</button></div>
+    <div class="bar" style="justify-content:flex-end">${CFG.backendUrl && CFG.clientId ? '<button type="button" class="btn" id="s-cancel">Cancel</button>' : ''}<button class="btn pri">Save</button></div>
   </form></div>`;
   $('setupForm').addEventListener('submit', e => {
     e.preventDefault();
-    const changedClient = CFG.clientId !== $('s-client').value.trim();
-    CFG = { clientId: $('s-client').value.trim(), sheetId: $('s-sheet').value.trim(), me: $('s-me').value.trim() };
-    saveCfg(CFG);
-    if (changedClient) { token = null; try { localStorage.removeItem('tm-token'); } catch (_) {} location.reload(); } else start();
+    const next = { backendUrl: $('s-url').value.trim(), clientId: $('s-client').value.trim(), me: $('s-me').value.trim() };
+    const changed = next.backendUrl !== CFG.backendUrl || next.clientId !== CFG.clientId;
+    CFG = next; saveCfg(CFG);
+    if (changed) { setSession(''); location.reload(); } else start();
   });
   const c = $('s-cancel'); if (c) c.addEventListener('click', () => start());
 }
-function signInScreen(msg) {
+let gisInit = false;
+async function signInScreen(msg) {
   $('tabs').innerHTML = '';
   view.innerHTML = `<div class="center"><div class="card-box">
     <h1>Task Manager</h1>
-    <p>Sign in with the Google account that owns the register Sheet.</p>
+    <p>Sign in with the Google account that owns the Task Manager Sheet. You'll stay signed in on this device.</p>
     ${msg ? `<div class="err">${esc(msg)}</div>` : ''}
-    <div class="bar"><button class="btn pri" id="signin">Sign in with Google</button><button class="btn" data-setup="1">Settings</button></div>
+    <div id="gbtn" style="min-height:44px"></div>
+    <div class="bar"><button class="btn" data-setup="1">Settings</button></div>
   </div></div>`;
-  $('signin').addEventListener('click', async () => {
-    try { await signIn(''); await boot(); } catch (e) { signInScreen(e.message); }
-  });
+  await gisReady();
+  if (!gisInit) {
+    google.accounts.id.initialize({
+      client_id: CFG.clientId, auto_select: true, cancel_on_tap_outside: false,
+      callback: async r => {
+        try { const j = await callBackend('signin', { idToken: r.credential }); setSession(j.session); boot(); }
+        catch (e) { signInScreen(e.message); }
+      }
+    });
+    gisInit = true;
+  }
+  const el = $('gbtn'); if (el) google.accounts.id.renderButton(el, { theme: 'filled_blue', size: 'large', text: 'signin_with', shape: 'pill' });
 }
 async function boot() {
   view.innerHTML = '<div class="loading">Loading the register…</div>';
   try { await loadAll(); route(); }
   catch (e) {
     if (e instanceof AuthError) return signInScreen();
-    setupScreen('Could not open the Sheet: ' + e.message + '. Check the Sheet ID, and that you signed in with the account that owns it.');
+    setupScreen('Could not load the register: ' + e.message);
   }
 }
 async function start() {
-  if (!CFG.clientId || !CFG.sheetId || !CFG.me) return setupScreen();
-  if (!tokenClient) await initTokenClient();
+  if (!CFG.backendUrl || !CFG.clientId || !CFG.me) return setupScreen();
   if (signedIn()) return boot();
   signInScreen();
 }
@@ -344,7 +298,7 @@ async function meetingPage() {
   const docEl = $('mdoc');
   if (!m.file_id) { docEl.innerHTML = '<div class="empty">No transcript file is linked to this meeting in the Sheet (file_id is blank).</div>'; return; }
   try {
-    if (!mdCache[m.file_id]) mdCache[m.file_id] = await api(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(m.file_id)}?alt=media`);
+    if (!mdCache[m.file_id]) mdCache[m.file_id] = (await backend('file', { id: m.file_id })).text;
   } catch (e) {
     if (e instanceof AuthError) return signInScreen('Your session expired. Sign in again.');
     docEl.innerHTML = `<div class="err">Could not load the transcript from Drive: ${esc(e.message)}</div>`; return;
@@ -379,26 +333,26 @@ function chip(a, mode) {
   const cal = mode === 'cal';
   return `<div class="chip ${isMine(a) ? 'mine' : 'other'} ${done(a) ? 'done' : ''} ${late(a) ? 'late' : ''}" draggable="true" data-drag="${esc(a.id)}" data-chip="${esc(a.id)}" data-ctx="${esc(mode || 'cal')}" tabindex="0">
     <button class="tick" data-tick="${esc(a.id)}" aria-label="${done(a) ? 'Reopen' : 'Mark complete'}" title="${done(a) ? 'Reopen' : 'Mark complete'}">✓</button>
-    <div class="cbody"><span class="ct" data-etitle="${esc(a.id)}" title="Click to edit">${esc(a.title)}</span><small>${esc(shortName(a.owner))}${mode === 'proj' ? (isDate(a.due) ? ' · ' + (late(a) ? 'was due ' : 'due ') + fmt(a.due) : ' · no date') : (a.project ? ' · ' + esc(a.project) : '')} ${detailsToggle(a, mode || 'cal')}</small>${detailsPanel(a, mode || 'cal')}</div>
+    <div class="cbody"><span class="ct" data-etitle="${esc(a.id)}" title="Click to edit">${esc(a.title)}</span><small>${esc(shortName(a.owner))}${mode === 'proj' || mode === 'blk' ? (isDate(a.due) ? ' · ' + (late(a) ? 'was due ' : 'due ') + fmt(a.due) : '') : (a.project ? ' · ' + esc(a.project) : '')}${mode === 'tray' && isDate(a.due) ? ' · due ' + fmt(a.due) : ''} ${detailsToggle(a, mode || 'cal')}</small>${detailsPanel(a, mode || 'cal')}</div>
     <span class="cact"><button class="cbtn" data-edit="${esc(a.id)}" aria-label="Edit details of ${esc(a.id)}" title="Owner, date, project">✎</button><button class="cbtn del" data-del="${esc(a.id)}" aria-label="Delete ${esc(a.id)}" title="Delete">✕</button></span></div>`;
 }
 function actionsPage() {
   const who = `<div class="seg"><button data-who="all" class="${S.who === 'all' ? 'on' : ''}">Everyone</button><button data-who="mine" class="${S.who === 'mine' ? 'on' : ''}">Mine</button><button data-who="others" class="${S.who === 'others' ? 'on' : ''}">Others</button></div>`;
   const vis = DB.actions.filter(whoOk);
-  const nodate = vis.filter(a => !done(a) && !isDate(a.due));
+  const inbox = vis.filter(inInbox);
   const open = DB.actions.filter(a => !done(a)).length;
   return `<div class="head"><div><h1>Actions</h1><p>${open} open. Tick to complete, click the text to edit it, ✕ to delete.</p></div><div class="bar">${who}<button class="btn pri" data-add="">Add action</button></div></div>
   ${weekView()}
-  <section class="panel tray" data-zone="nodate">
-    <header><h2>Needs a date</h2><span class="id">${nodate.length ? nodate.length + ' · drag onto a day' : ''}</span></header>
-    ${nodate.length ? `<div class="traybody">${nodate.map(a => chip(a, 'tray')).join('')}</div>` : '<div class="clear">Every action has a date.</div>'}
+  <section class="panel tray" data-zone="inbox">
+    <header><h2>Inbox</h2><span class="id">${inbox.length ? inbox.length + ' · drag onto a day or a project, or open a card to file it' : ''}</span></header>
+    ${inbox.length ? `<div class="traybody">${inbox.map(a => chip(a, 'tray')).join('')}</div>` : '<div class="clear">Inbox is empty. New actions from meetings land here.</div>'}
   </section>
   ${planningSection()}`;
 }
 function weekView() {
   const n = S.weekends ? 7 : 5;
   const days = [...Array(n)].map((_, i) => addDays(S.week, i));
-  const vis = DB.actions.filter(whoOk);
+  const vis = DB.actions.filter(whoOk).filter(filed);
   const range = `${fmt(S.week)} – ${D(addDays(S.week, n - 1)).toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' })}`;
   const overdue = S.week === monday(TODAY()) ? vis.filter(a => late(a) && a.due < S.week) : [];
   return `<div class="bar" style="justify-content:space-between">
@@ -406,7 +360,7 @@ function weekView() {
     <div class="legend"><span><i style="background:var(--mine)"></i>Mine</span><span><i style="background:var(--other)"></i>Others</span><label class="toggle"><input type="checkbox" id="weekends" ${S.weekends ? 'checked' : ''}> Show Saturday and Sunday</label></div></div>
   <div class="weekscroll"><div class="week">
     ${overdue.length ? `<div class="day over"><header><span>Overdue</span><b>${overdue.length}</b></header><div class="slots">${overdue.map(a => chip(a, 'cal')).join('')}</div></div>` : ''}
-    ${days.map((d, i) => `<div class="day ${i > 4 ? 'wkend' : ''} ${d === TODAY() ? 'today' : ''}" data-day="${d}"><header><span>${D(d).toLocaleDateString('en-AU', { weekday: 'short' })}</span><b>${D(d).getDate()}</b></header><div class="slots">${vis.filter(a => a.due === d).map(a => chip(a, 'cal')).join('')}</div></div>`).join('')}
+    ${days.map((d, i) => `<div class="day ${i > 4 ? 'wkend' : ''} ${d === TODAY() ? 'today' : ''}" data-day="${d}"><header><span>${D(d).toLocaleDateString('en-AU', { weekday: 'short' })}</span><b>${D(d).getDate()}</b></header><div class="slots">${projectBlocks(d)}${vis.filter(a => a.due === d).map(a => chip(a, 'cal')).join('')}</div></div>`).join('')}
   </div></div>`;
 }
 
@@ -425,7 +379,8 @@ function detailsPanel(a, ctx) {
   return `<div class="dpanel">${(a.notes || '').trim() ? `<div class="dnotes">${esc(a.notes).replace(/\n/g, '<br>')}</div>` : ''}
     ${it.length ? `<div class="ditems">${it.map((i, ix) => `<label class="ditem ${i[1] ? 'ticked' : ''}"><input type="checkbox" data-ctick="${esc(a.id)}:${ix}" ${i[1] ? 'checked' : ''}><span>${esc(i[0])}</span></label>`).join('')}</div>` : ''}
     <input class="dadd" data-cadd="${esc(a.id)}" placeholder="Add an item, press Enter" aria-label="Add a checklist item">
-    ${dueShortcuts(a)}</div>`;
+    ${dueShortcuts(a)}
+    ${inInbox(a) && (a.project || isDate(a.due)) ? `<div class="dues"><button class="btn sm pri" data-file="${esc(a.id)}">File it</button><span class="id">Moves it out of the Inbox${a.project ? ' onto ' + esc(a.project) : ''}${isDate(a.due) ? (a.project ? ' and ' : ' onto ') + fmt(a.due) : ''}</span></div>` : ''}</div>`;
 }
 /* quick date buttons inside an open card */
 function nextWorkday(d) { let x = addDays(d, 1); while ([0, 6].includes(D(x).getDay())) x = addDays(x, 1); return x; }
@@ -444,8 +399,9 @@ function setItems(a, items, event) {
 
 /* ---------- undo: every change to an action can be undone, most recent first ---------- */
 const undoStack = [];
-function remember(a, label) {
-  undoStack.push({ a, before: Object.assign({}, a), label });
+function remember(a, label) { pushUndo(label, { a, before: Object.assign({}, a) }); }
+function pushUndo(label, entry) {
+  undoStack.push(Object.assign({ label }, entry));
   if (undoStack.length > 100) undoStack.shift();
   updateUndo();
 }
@@ -457,6 +413,8 @@ function updateUndo() {
 }
 function undoLast() {
   const u = undoStack.pop(); if (!u) return;
+  updateUndo();
+  if (u.run) { u.run(); toast('Undone: ' + u.label); return; }
   const a = u.a; ACTION_COLS.forEach(k => { a[k] = u.before[k] ?? ''; });
   if (a.deleted !== 'TRUE' && !DB.actions.includes(a)) { DB.actions.push(a); DB.actions.sort((x, y) => x.id.localeCompare(y.id)); }
   render(); toast('Undone: ' + u.label);
@@ -480,8 +438,20 @@ function setDue(a, due) {
   if ((was || '') === (due || '')) return;
   remember(a, `date change on “${short(a.title)}”`);
   a.due = due || '';
+  if (due) a.inbox = '';
   render(); toast(due ? `Due ${fmt(due)}: ${short(a.title)}` : `Date cleared: ${short(a.title)}`, undoLast);
   track(Promise.all([saveAction(a), logHistory(a.id, `Due: ${was || 'none'} → ${due || 'none'}`)]));
+}
+function fileAction(a) {
+  remember(a, `file “${short(a.title)}”`);
+  a.inbox = ''; render(); toast(`Filed: ${short(a.title)}`, undoLast);
+  track(Promise.all([saveAction(a), logHistory(a.id, 'Filed out of the Inbox')]));
+}
+function toInbox(a) {
+  if (flagged(a.inbox)) return;
+  remember(a, `move “${short(a.title)}” to the Inbox`);
+  a.inbox = 'TRUE'; a.due = ''; render(); toast(`Back in the Inbox: ${short(a.title)}`, undoLast);
+  track(Promise.all([saveAction(a), logHistory(a.id, 'Moved back to the Inbox')]));
 }
 function deleteAction(a) {
   const i = DB.actions.indexOf(a); if (i < 0) return;
@@ -522,6 +492,7 @@ function editAction(id, meetingForNew, preset) {
       <label>Owner<input id="f-owner" list="peoplelist" value="${esc(a.owner)}"></label>
       <label>For<input id="f-for" list="peoplelist" value="${esc(a.for)}"></label>
       <label>Due<input type="date" id="f-due" value="${isDate(a.due) ? a.due : ''}"></label>
+      <label class="chkl"><span>Inbox</span><span><input type="checkbox" id="f-inbox" ${!isNew && inInbox(a) ? 'checked' : ''}> Keep in the Inbox</span></label>
       <label>Status<select id="f-status">${opt('Open', 'Open', a.status)}${opt('Closed', 'Closed', a.status)}</select></label>
       <label>Project<input id="f-proj" list="projlist" value="${esc(a.project)}"></label>
       <label>Group<input id="f-group" list="grouplist" value="${esc(a.group || '')}" placeholder="Not grouped"></label>
@@ -546,6 +517,7 @@ async function submitAction(id) {
   const pending = $('f-additem').value.trim(); if (pending) items.push([pending, false]);
   v.notes = $('f-notes').value.trim(); v.checklist = items.length ? JSON.stringify(items) : '';
   const closeEl = $('f-close'), closeVal = closeEl ? closeEl.value.trim() : null;
+  const keepInbox = $('f-inbox') ? $('f-inbox').checked : false;
   layer.innerHTML = '';
   if (id) {
     const a = aById(id); const changes = [];
@@ -553,6 +525,9 @@ async function submitAction(id) {
     if ((a.notes || '') !== v.notes || (a.checklist || '') !== v.checklist) changes.push('Details updated');
     if (v.status === 'Closed' && a.status !== 'Closed') { v.closed_date = TODAY(); v.close_note = 'Closed in Task Manager'; }
     if (v.status === 'Open') { v.closed_date = ''; v.close_note = ''; }
+    const filedNow = (v.project && v.project !== a.project) || (v.due && v.due !== a.due);
+    v.inbox = keepInbox && !filedNow ? 'TRUE' : '';
+    if (inInbox(a) !== (v.inbox === 'TRUE' || (!isDate(v.due) && !v.project))) changes.push(v.inbox ? 'Moved to the Inbox' : 'Filed out of the Inbox');
     if (changes.length || closeEl) remember(a, `edit to “${short(a.title)}”`);
     Object.assign(a, v);
     if (closeVal !== null && v.status === 'Closed') a.close_note = closeVal || a.close_note;
@@ -563,6 +538,7 @@ async function submitAction(id) {
   setStatus('saving', 'Saving…');
   try {
     const nid = await nextId('next_action', 'A-', 4);
+    v.inbox = keepInbox || (!v.project && !v.due) ? 'TRUE' : '';
     const a = Object.assign({ id: nid, raised: TODAY(), due_note: '', deleted: '', closed_date: v.status === 'Closed' ? TODAY() : '', close_note: v.status === 'Closed' ? 'Closed in Task Manager' : '' }, v);
     await appendRows('Actions', [actionRow(a)]);
     await logHistory(nid, 'Raised (added in Task Manager)', '', v.raised_in || 'manual');
@@ -579,10 +555,12 @@ function planningSection() {
     <button class="newcard" data-padd="1">+ New project card</button></div>`;
 }
 function projectCard(p) {
-    const acts = DB.actions.filter(a => a.project === p.name && !done(a));
+    const acts = DB.actions.filter(a => a.project === p.name && !done(a) && filed(a));
     const k = p._row;
+    const days = DB.schedule.filter(r => r.project === p.name && r.date >= TODAY()).map(r => r.date).sort();
     return `<article class="pcard" style="--pc:${esc(/^#[0-9a-f]{6}$/i.test(p.color) ? p.color : '#0D6770')}">
-      <header><input value="${esc(p.name)}" data-pname="${k}" aria-label="Project name"></header>
+      <header><span class="pgrip" draggable="true" data-pdrag="${esc(p.name)}" title="Drag onto a day to plan this project for that day" aria-label="Drag ${esc(p.name)} onto a day">⠿</span><input value="${esc(p.name)}" data-pname="${k}" aria-label="Project name"></header>
+      <div class="pplan"><span class="id">${days.length ? 'On the calendar: ' + days.slice(0, 4).map(fmt).join(', ') + (days.length > 4 ? ' …' : '') : 'Not on the calendar'}</span><label class="pplan-add" title="Put this project on a day">+ Day<input type="date" data-psched="${k}" aria-label="Put ${esc(p.name)} on a day"></label></div>
       <div class="pb">
         <textarea class="notes" data-pnotes="${k}" placeholder="Notes, thinking, context…" rows="${Math.max(3, Math.ceil((p.notes || '').length / 45) + (p.notes || '').split('\n').length - 1)}">${esc(p.notes)}</textarea>
         ${p.lists.map((l, li) => `<div class="plist"><div class="lh"><input value="${esc(l.name)}" data-lname="${k}:${li}" aria-label="List name"><button class="btn ghost sm" data-ldel="${k}:${li}" aria-label="Delete list">✕</button></div>
@@ -612,7 +590,7 @@ function setGroup(a, project, group) {
   if ((a.group || '') === group && a.project === project) return;
   remember(a, `move “${short(a.title)}”`);
   const was = `${a.project || 'none'} / ${a.group || 'not grouped'}`;
-  a.project = project; a.group = group;
+  a.project = project; a.group = group; a.inbox = '';
   render(); toast(group ? `Moved to ${group}` : 'Moved out of the group', undoLast);
   track(Promise.all([saveAction(a), logHistory(a.id, `Group: ${was} → ${project} / ${group || 'not grouped'}`)]));
 }
@@ -640,25 +618,57 @@ function deleteGroup(p, gi) {
   track(Promise.all([saveProject(p), hit.length ? batchValues(hit.map(a => ({ range: `Actions!N${a._row}`, values: [['']] }))) : null]));
 }
 
+/* ---------- projects on the calendar ----------
+   A project can be placed on any number of days (Schedule tab: date · project).
+   Its block shows the project's open actions that have no date of their own. */
+const OPEN_BLOCKS = new Set();
+const projByName = n => DB.projects.find(p => p.name === n);
+function blockActs(p) { return DB.actions.filter(a => a.project === p.name && !done(a) && filed(a) && !isDate(a.due) && whoOk(a)); }
+function projectBlocks(d, ctx = 'cal') {
+  return DB.schedule.filter(r => r.date === d && projByName(r.project)).map(r => {
+    const p = projByName(r.project), acts = blockActs(p), key = ctx + '|' + d + '|' + p.name, open = OPEN_BLOCKS.has(key);
+    return `<div class="pblock ${open ? 'open' : ''}" style="--pc:${esc(/^#[0-9a-f]{6}$/i.test(p.color) ? p.color : '#0D6770')}">
+      <div class="pbh" data-pblock="${esc(key)}" role="button" tabindex="0" aria-expanded="${open}"><i></i><b>${esc(p.name)}</b><span class="acount">${acts.length}</span><button class="cbtn del" data-sdel="${r._row}" aria-label="Take ${esc(p.name)} off this day" title="Take off this day">✕</button></div>
+      ${open ? `<div class="pbl">${acts.map(a => ctx === 'm' ? mRow(a, false, 'blk') : chip(a, 'blk')).join('') || '<div class="gempty">No undated open actions</div>'}</div>` : ''}</div>`;
+  }).join('');
+}
+async function addSchedule(date, project, quiet) {
+  if (!isDate(date) || !projByName(project)) return;
+  if (DB.schedule.some(r => r.date === date && r.project === project)) { if (!quiet) toast(`${project} is already on ${fmt(date)}`); return; }
+  const row = { date, project, _row: null };
+  DB.schedule.push(row); render();
+  if (!quiet) { pushUndo(`put ${project} on ${fmt(date)}`, { run: () => removeSchedule(row, true) }); toast(`${project} on ${fmt(date)}`, undoLast); }
+  track(appendRows('Schedule', [[date, project]]).then(j => { row._row = j.row; }));
+}
+async function removeSchedule(row, quiet) {
+  const i = DB.schedule.indexOf(row); if (i < 0) return;
+  DB.schedule.splice(i, 1); render();
+  if (!quiet) { pushUndo(`take ${row.project} off ${fmt(row.date)}`, { run: () => addSchedule(row.date, row.project, true) }); toast(`${row.project} taken off ${fmt(row.date)}`, undoLast); }
+  const go = async () => { if (!row._row) return; await backend('deleteRow', { tab: 'Schedule', row: row._row }); DB.schedule.forEach(r => { if (r._row > row._row) r._row--; }); };
+  track(writeChain.then(go, go));
+}
+
 /* ---------- mobile: one day at a time, swipe to move ---------- */
 const skipWeekend = (d, step) => { if (S.weekends) return d; let x = d; while ([0, 6].includes(D(x).getDay())) x = addDays(x, step); return x; };
 function dayLabel(d) {
   const diff = Math.round((D(d) - D(TODAY())) / 86400000);
   return diff === 0 ? 'Today' : diff === 1 ? 'Tomorrow' : diff === -1 ? 'Yesterday' : D(d).toLocaleDateString('en-AU', { weekday: 'long' });
 }
-function mRow(a, setDay) {
-  return `<div data-chip="${esc(a.id)}" data-ctx="${setDay ? 'mtray' : 'm'}" class="mact ${isMine(a) ? 'mine' : 'other'} ${done(a) ? 'done' : ''} ${late(a) ? 'late' : ''}">
+function mRow(a, setDay, ctxIn) {
+  const ctx = ctxIn || (setDay ? 'mtray' : 'm');
+  return `<div data-chip="${esc(a.id)}" data-ctx="${ctx}" class="mact ${isMine(a) ? 'mine' : 'other'} ${done(a) ? 'done' : ''} ${late(a) ? 'late' : ''}">
     <button class="tick" data-tick="${esc(a.id)}" aria-label="${done(a) ? 'Reopen' : 'Mark complete'}">✓</button>
-    <div class="cbody"><span class="ct" data-etitle="${esc(a.id)}">${esc(a.title)}</span><small>${esc(shortName(a.owner))}${a.project ? ' · ' + esc(a.project) : ''}${late(a) ? ' · was due ' + fmt(a.due) : ''} ${detailsToggle(a, setDay ? 'mtray' : 'm')}</small>${detailsPanel(a, setDay ? 'mtray' : 'm')}
+    <div class="cbody"><span class="ct" data-etitle="${esc(a.id)}">${esc(a.title)}</span><small>${esc(shortName(a.owner))}${a.project ? ' · ' + esc(a.project) : ''}${late(a) ? ' · was due ' + fmt(a.due) : ''} ${detailsToggle(a, ctx)}</small>${detailsPanel(a, ctx)}
       ${setDay ? `<span class="mbtns"><button class="btn sm" data-setday="${esc(a.id)}">Due ${esc(dayLabel(S.day).toLowerCase() === 'today' ? 'today' : fmt(S.day))}</button></span>` : ''}</div>
     <span class="mside"><button class="cbtn" data-edit="${esc(a.id)}" aria-label="Edit details">✎</button><button class="cbtn del" data-del="${esc(a.id)}" aria-label="Delete">✕</button></span></div>`;
 }
 function mobileDay() {
   S.day = skipWeekend(S.day, 1);
-  const vis = DB.actions.filter(whoOk);
+  const all = DB.actions.filter(whoOk), vis = all.filter(filed);
   const due = vis.filter(a => a.due === S.day);
   const overdue = S.day === TODAY() ? vis.filter(a => late(a)) : [];
-  const nodate = vis.filter(a => !done(a) && !isDate(a.due));
+  const nodate = all.filter(inInbox);
+  const blocks = projectBlocks(S.day, 'm');
   const who = `<div class="seg sm"><button data-who="all" class="${S.who === 'all' ? 'on' : ''}">All</button><button data-who="mine" class="${S.who === 'mine' ? 'on' : ''}">Mine</button><button data-who="others" class="${S.who === 'others' ? 'on' : ''}">Others</button></div>`;
   return `<div class="dayhead" id="dayhead">
       <button class="dnav" data-dd="-1" aria-label="Previous day">‹</button>
@@ -667,8 +677,9 @@ function mobileDay() {
     <div class="bar" style="justify-content:space-between">${who}${S.day !== TODAY() ? '<button class="btn sm" data-dd="0">Back to today</button>' : ''}</div>
     <div class="mlistwrap" id="swipe">
       ${overdue.length ? `<div class="msec over"><h3>Overdue <span class="acount">${overdue.length}</span></h3>${overdue.map(a => mRow(a)).join('')}</div>` : ''}
+      ${blocks ? `<div class="msec"><h3>Projects</h3>${blocks}</div>` : ''}
       <div class="msec"><h3>${S.day === TODAY() ? 'Due today' : 'Due'} <span class="acount">${due.length}</span></h3>${due.map(a => mRow(a)).join('') || '<div class="empty">Nothing due. Swipe for other days.</div>'}</div>
-      <details class="msec nodate" ${S.nodateOpen ? 'open' : ''} id="nodate"><summary><h3>Needs a date <span class="acount">${nodate.length}</span></h3></summary>${nodate.map(a => mRow(a, true)).join('') || '<div class="empty">Every action has a date.</div>'}</details>
+      <details class="msec nodate" ${S.nodateOpen ? 'open' : ''} id="nodate"><summary><h3>Inbox <span class="acount">${nodate.length}</span></h3></summary>${nodate.map(a => mRow(a, true)).join('') || '<div class="empty">Inbox is empty.</div>'}</details>
     </div>
     <button class="fab" data-add="" aria-label="Add action">+</button>`;
 }
@@ -697,7 +708,8 @@ async function renameProject(p, oldName) {
   if (!newName || newName === oldName) return;
   const hit = DB.actions.filter(a => a.project === oldName);
   hit.forEach(a => { a.project = newName; });
-  track(Promise.all([saveProject(p), hit.length ? batchValues(hit.map(a => ({ range: `Actions!E${a._row}`, values: [[newName]] }))) : null]));
+  const sch = DB.schedule.filter(r => r.project === oldName && r._row); sch.forEach(r => { r.project = newName; });
+  track(Promise.all([saveProject(p), hit.length ? batchValues(hit.map(a => ({ range: `Actions!E${a._row}`, values: [[newName]] }))) : null, sch.length ? batchValues(sch.map(r => ({ range: `Schedule!B${r._row}`, values: [[newName]] }))) : null]));
   if (hit.length) toast(`Renamed on ${hit.length} action${hit.length > 1 ? 's' : ''} too`);
 }
 async function addProject() {
@@ -711,7 +723,7 @@ async function addProject() {
 async function deleteProject(p) {
   setStatus('saving', 'Saving…');
   try {
-    await api(`${SHEETS()}:batchUpdate`, { method: 'POST', body: JSON.stringify({ requests: [{ deleteDimension: { range: { sheetId: DB.sheetIds.Projects, dimension: 'ROWS', startIndex: p._row - 1, endIndex: p._row } } }] }) });
+    await backend('deleteRow', { tab: 'Projects', row: p._row });
     await loadAll(); render(); toast('Card deleted');
   } catch (e) { setStatus('error', 'Not saved'); toast('Could not delete the card: ' + e.message); }
 }
@@ -730,7 +742,8 @@ function bindAfter() {
       if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) { const n = dx < 0 ? 1 : -1; S.day = skipWeekend(addDays(S.day, n), n); render(); const h = $('dayhead'); if (h) h.classList.add(n > 0 ? 'in-right' : 'in-left'); }
     }, { passive: true });
   }
-  document.querySelectorAll('[data-drag]').forEach(c => c.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', c.dataset.drag); }));
+  document.querySelectorAll('[data-drag]').forEach(c => c.addEventListener('dragstart', e => { e.stopPropagation(); e.dataTransfer.setData('text/plain', c.dataset.drag); }));
+  document.querySelectorAll('[data-pdrag]').forEach(c => c.addEventListener('dragstart', e => { e.dataTransfer.setData('text/x-project', c.dataset.pdrag); e.dataTransfer.setData('text/plain', ''); }));
   document.querySelectorAll('[data-gdrop]').forEach(z => {
     z.addEventListener('dragover', e => { e.preventDefault(); e.stopPropagation(); z.classList.add('drop'); });
     z.addEventListener('dragleave', () => z.classList.remove('drop'));
@@ -739,11 +752,17 @@ function bindAfter() {
   document.querySelectorAll('[data-day],[data-zone]').forEach(z => {
     z.addEventListener('dragover', e => { e.preventDefault(); z.classList.add('drop'); });
     z.addEventListener('dragleave', () => z.classList.remove('drop'));
-    z.addEventListener('drop', e => { e.preventDefault(); z.classList.remove('drop'); const a = aById(e.dataTransfer.getData('text/plain')); if (a) setDue(a, z.dataset.day || ''); });
+    z.addEventListener('drop', e => {
+      e.preventDefault(); z.classList.remove('drop');
+      const proj = e.dataTransfer.getData('text/x-project');
+      if (proj) { if (z.dataset.day) addSchedule(z.dataset.day, proj); return; }
+      const a = aById(e.dataTransfer.getData('text/plain')); if (!a) return;
+      if (z.dataset.zone === 'inbox') toInbox(a); else setDue(a, z.dataset.day);
+    });
   });
 }
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-qdue],[data-firem],[data-padda],[data-gadd],[data-gdel],[data-pnav],[data-pnavclose],[data-dd],[data-setday],[data-psel],[data-tick],[data-del],[data-etitle],[data-meeting],[data-back],[data-mtab],[data-who],[data-wk],[data-add],[data-edit],[data-close],[data-savea],[data-ladd],[data-ldel],[data-idel],[data-pdel],[data-pdelok],[data-pdelno],[data-padd],[data-setup]');
+  const t = e.target.closest('[data-sdel],[data-pblock],[data-file],[data-qdue],[data-firem],[data-padda],[data-gadd],[data-gdel],[data-pnav],[data-pnavclose],[data-dd],[data-setday],[data-psel],[data-tick],[data-del],[data-etitle],[data-meeting],[data-back],[data-mtab],[data-who],[data-wk],[data-add],[data-edit],[data-close],[data-savea],[data-ladd],[data-ldel],[data-idel],[data-pdel],[data-pdelok],[data-pdelno],[data-padd],[data-setup]');
   if (!t) {
     const card = e.target.closest('[data-chip]');
     if (card && !e.target.closest('.dpanel,button,input,textarea,a,label')) {
@@ -757,6 +776,9 @@ document.addEventListener('click', e => {
   if (ds.setup) return setupScreen();
   if (ds.dd !== undefined) { const n = +ds.dd; S.day = n === 0 ? TODAY() : skipWeekend(addDays(S.day, n), n); render(); return; }
   if (ds.setday) { const a = aById(ds.setday); if (a) setDue(a, S.day); return; }
+  if (ds.sdel) { const r = DB.schedule.find(x => String(x._row) === ds.sdel); if (r) removeSchedule(r); return; }
+  if (ds.pblock) { OPEN_BLOCKS.has(ds.pblock) ? OPEN_BLOCKS.delete(ds.pblock) : OPEN_BLOCKS.add(ds.pblock); render(); return; }
+  if (ds.file) { const a = aById(ds.file); if (a) fileAction(a); return; }
   if (ds.qdue) { const a = aById(ds.qdue); if (a) setDue(a, ds.qd || ''); return; }
   if (ds.firem) { t.closest('.fi').remove(); return; }
   if (ds.padda) { const p = P(ds.padda); if (p) editAction(null, null, { project: p.name, group: ds.pgroup || '' }); return; }
@@ -789,6 +811,7 @@ document.addEventListener('keydown', e => {
   const t = e.target;
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && !t.closest('input,textarea,select,[contenteditable]')) { e.preventDefault(); undoLast(); return; }
   if (e.key === 'Enter' && t.matches('.mrow')) { location.hash = 'meeting-' + t.dataset.meeting; return; }
+  if (e.key === 'Enter' && t.dataset.pblock) { t.click(); return; }
   if (e.key === 'Enter' && t.matches('.chip')) { const el = t.querySelector('[data-etitle]'); if (el) startTitleEdit(el); return; }
   if (e.key === 'Enter' && t.dataset.grename) { t.blur(); return; }
   if (e.key === 'Enter' && t.id === 'f-additem') { e.preventDefault(); const v = t.value.trim(); if (v) { $('f-items').insertAdjacentHTML('beforeend', fItem([v, false])); t.value = ''; } return; }
@@ -805,6 +828,7 @@ document.addEventListener('change', e => {
   if (ds.ctick) { const [id, ix] = ds.ctick.split(':'); const a = aById(id); if (!a) return; const it = itemsOf(a); if (!it[+ix]) return; it[+ix][1] = t.checked; setItems(a, it, `Checklist item ${t.checked ? 'ticked' : 'unticked'}: ${it[+ix][0]}`); return; }
   if (ds.done) { const a = aById(ds.done); if (a) setClosed(a, t.checked); return; }
   if (ds.due) { const a = aById(ds.due); if (a) setDue(a, t.value); return; }
+  if (ds.psched) { const p = P(ds.psched); if (p && t.value) addSchedule(t.value, p.name); t.value = ''; return; }
   if (ds.itick) { const [r, l, i] = ds.itick.split(':'); const p = P(r); p.lists[+l].items[+i][1] = t.checked; render(); track(saveProject(p)); return; }
 });
 document.addEventListener('focusin', e => { if (e.target.dataset && e.target.dataset.pname) e.target.dataset.old = e.target.value; });
@@ -820,7 +844,7 @@ document.addEventListener('input', e => {
   if (ds.lname) { const [r, l] = ds.lname.split(':'); const p = P(r); p.lists[+l].name = t.value; saveProjectSoon(p); return; }
   if (ds.itext) { const [r, l, i] = ds.itext.split(':'); const p = P(r); p.lists[+l].items[+i][0] = t.value; saveProjectSoon(p); return; }
 });
-window.addEventListener('hashchange', () => { if (signedIn() && DB.sheetIds.Actions !== undefined) route(); });
+window.addEventListener('hashchange', () => { if (signedIn() && DB.loaded) route(); });
 $('refresh').addEventListener('click', async () => { setStatus('saving', 'Refreshing…'); try { DB.files = null; await loadAll(); for (const k in mdCache) delete mdCache[k]; render(); } catch (e) { if (e instanceof AuthError) signInScreen('Your session expired. Sign in again.'); else setStatus('error', e.message); } });
 $('settings').addEventListener('click', () => setupScreen());
 $('undo').addEventListener('click', () => undoLast());

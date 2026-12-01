@@ -386,3 +386,22 @@ textarea.cedit{width:100%;font:inherit;font-size:inherit;line-height:1.35;paddin
 .dq:hover{border-color:var(--accent);color:var(--accent)}
 .dq.on{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
 .dq-date{font-size:.72rem;padding:1px 4px;max-width:128px}
+
+/* project blocks on the calendar */
+.pblock{border-radius:6px;background:var(--surface);border:1px solid var(--pc);box-shadow:inset 4px 0 0 var(--pc);font-size:.8rem}
+.pbh{display:flex;align-items:center;gap:6px;padding:5px 6px 5px 10px;cursor:pointer}
+.pbh i{flex:none;width:8px;height:8px;border-radius:50%;background:var(--pc)}
+.pbh b{flex:1;min-width:0;font-family:var(--f-display);font-size:.8rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pbh .cbtn{opacity:0}.pblock:hover .pbh .cbtn,.pbh:focus-within .cbtn{opacity:1}
+@media (hover:none){.pbh .cbtn{opacity:1}}
+.pbl{display:flex;flex-direction:column;gap:5px;padding:0 6px 6px 10px}
+.pblock.open{box-shadow:inset 4px 0 0 var(--pc),0 2px 8px rgba(0,0,0,.08)}
+.pcard header{gap:6px}
+.pgrip{cursor:grab;color:var(--muted);font-size:1.1rem;line-height:1;padding:2px 2px;user-select:none}
+.pgrip:hover{color:var(--accent)}
+.pplan{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:0 14px 4px;flex-wrap:wrap}
+.pplan-add{position:relative;font-size:.78rem;color:var(--accent);font-weight:600;cursor:pointer;border:1px solid var(--line);border-radius:999px;padding:1px 9px}
+.pplan-add input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%}
+.chkl{flex-direction:column}
+.chkl span:last-child{display:flex;align-items:center;gap:6px;color:var(--ink);font-size:.9rem;padding-top:8px}
+.mact .pblock{font-size:.85rem}

@@ -1,9 +1,9 @@
 /* Task Manager defaults, so a new device can go straight to Google sign-in.
- * None of these are secrets: the client ID identifies the sign-in app, and the
- * Sheet can only be opened by a Google account that has access to it.
+ * None of these are secrets: the backend link only answers signed-in sessions for
+ * OWNER_EMAIL, and the client ID only identifies the sign-in app.
  * Values saved in a browser's Settings screen override these. */
 window.TM_DEFAULTS = {
-  clientId: '',
-  sheetId: '1w8mWiBWBvLIkbJ7tofFCrPgkOVWXSw_IpHR1tqghSCM',
+  backendUrl: '',   // the Apps Script web app URL, ending in /exec
+  clientId: '',     // ...apps.googleusercontent.com
   me: 'Reuben Samuel'
 };
