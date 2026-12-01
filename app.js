@@ -183,10 +183,10 @@ function setupScreen(msg) {
     <h1>Set up Task Manager</h1>
     <p>These settings stay in this browser. The README explains where to find each one.</p>
     <label>Backend link<input id="s-url" required value="${esc(CFG.backendUrl)}" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"></label>
-    <label>Google OAuth client ID<input id="s-client" required value="${esc(CFG.clientId)}" placeholder="…apps.googleusercontent.com" autocomplete="off"></label>
+    <label>Google OAuth client ID (optional: the backend supplies it)<input id="s-client" value="${esc(CFG.clientId)}" placeholder="…apps.googleusercontent.com" autocomplete="off"></label>
     <label>Your name, exactly as it appears as an owner<input id="s-me" required value="${esc(CFG.me)}" placeholder="First Last" autocomplete="off"></label>
     ${msg ? `<div class="err">${esc(msg)}</div>` : ''}
-    <div class="bar" style="justify-content:flex-end">${CFG.backendUrl && CFG.clientId ? '<button type="button" class="btn" id="s-cancel">Cancel</button>' : ''}<button class="btn pri">Save</button></div>
+    <div class="bar" style="justify-content:flex-end">${CFG.backendUrl ? '<button type="button" class="btn" id="s-cancel">Cancel</button>' : ''}<button class="btn pri">Save</button></div>
   </form></div>`;
   $('setupForm').addEventListener('submit', e => {
     e.preventDefault();
@@ -207,6 +207,11 @@ async function signInScreen(msg) {
     <div id="gbtn" style="min-height:44px"></div>
     <div class="bar"><button class="btn" data-setup="1">Settings</button></div>
   </div></div>`;
+  if (!CFG.clientId) {
+    try { CFG.clientId = (await callBackend('config')).clientId || ''; }
+    catch (e) { return setupScreen('Could not reach the backend: ' + e.message); }
+    if (!CFG.clientId) return setupScreen('The backend has no GOOGLE_CLIENT_ID in its Script properties.');
+  }
   await gisReady();
   if (!gisInit) {
     google.accounts.id.initialize({
@@ -229,7 +234,7 @@ async function boot() {
   }
 }
 async function start() {
-  if (!CFG.backendUrl || !CFG.clientId || !CFG.me) return setupScreen();
+  if (!CFG.backendUrl || !CFG.me) return setupScreen();
   if (signedIn()) return boot();
   signInScreen();
 }

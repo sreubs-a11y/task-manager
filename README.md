@@ -53,7 +53,7 @@ After editing `Code.gs` later, use **Deploy → Manage deployments → ✎ → V
 
 ### 4. First run
 
-`config.js` holds the backend link, the OAuth client ID and your name. When all three are filled in, a new device goes straight to **Sign in with Google**. None of them are secrets. If any is missing, the app shows a setup screen; values saved there stay in that browser and override `config.js`. **Your name** must match the Sheet's owner column exactly; it decides which actions are "Mine".
+`config.js` holds the backend link and your name; the OAuth client ID is optional there, because the app asks the backend for it (its `GOOGLE_CLIENT_ID` property). With both filled in, a new device goes straight to **Sign in with Google**. None of them are secrets. If any is missing, the app shows a setup screen; values saved there stay in that browser and override `config.js`. **Your name** must match the Sheet's owner column exactly; it decides which actions are "Mine".
 
 ## Run locally
 
