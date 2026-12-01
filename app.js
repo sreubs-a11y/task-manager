@@ -377,9 +377,9 @@ async function meetingPage() {
 /* ---------- actions ---------- */
 function chip(a, mode) {
   const cal = mode === 'cal';
-  return `<div class="chip ${isMine(a) ? 'mine' : 'other'} ${done(a) ? 'done' : ''} ${late(a) ? 'late' : ''}" draggable="true" data-drag="${esc(a.id)}" data-chip="${esc(a.id)}" tabindex="0">
+  return `<div class="chip ${isMine(a) ? 'mine' : 'other'} ${done(a) ? 'done' : ''} ${late(a) ? 'late' : ''}" draggable="true" data-drag="${esc(a.id)}" data-chip="${esc(a.id)}" data-ctx="${esc(mode || 'cal')}" tabindex="0">
     <button class="tick" data-tick="${esc(a.id)}" aria-label="${done(a) ? 'Reopen' : 'Mark complete'}" title="${done(a) ? 'Reopen' : 'Mark complete'}">✓</button>
-    <div class="cbody"><span class="ct" data-etitle="${esc(a.id)}" title="Click to edit">${esc(a.title)}</span><small>${esc(shortName(a.owner))}${mode === 'proj' ? (isDate(a.due) ? ' · ' + (late(a) ? 'was due ' : 'due ') + fmt(a.due) : ' · no date') : (a.project ? ' · ' + esc(a.project) : '')} ${detailsToggle(a)}</small>${detailsPanel(a)}</div>
+    <div class="cbody"><span class="ct" data-etitle="${esc(a.id)}" title="Click to edit">${esc(a.title)}</span><small>${esc(shortName(a.owner))}${mode === 'proj' ? (isDate(a.due) ? ' · ' + (late(a) ? 'was due ' : 'due ') + fmt(a.due) : ' · no date') : (a.project ? ' · ' + esc(a.project) : '')} ${detailsToggle(a, mode || 'cal')}</small>${detailsPanel(a, mode || 'cal')}</div>
     <span class="cact"><button class="cbtn" data-edit="${esc(a.id)}" aria-label="Edit details of ${esc(a.id)}" title="Owner, date, project">✎</button><button class="cbtn del" data-del="${esc(a.id)}" aria-label="Delete ${esc(a.id)}" title="Delete">✕</button></span></div>`;
 }
 function actionsPage() {
@@ -415,11 +415,12 @@ const itemsOf = a => { try { const x = JSON.parse(a.checklist || '[]'); return A
 const hasDetails = a => !!((a.notes || '').trim() || itemsOf(a).length);
 const OPEN_DETAILS = new Set();
 /* details stay hidden until you click the card; a small ☰ marks cards that have some */
-function detailsToggle(a) {
-  return hasDetails(a) && !OPEN_DETAILS.has(a.id) ? '<span class="dhint" title="Has details: click the card to show them" aria-label="Has details">☰</span>' : '';
+const openKey = (a, ctx) => ctx + ':' + a.id;
+function detailsToggle(a, ctx) {
+  return hasDetails(a) && !OPEN_DETAILS.has(openKey(a, ctx)) ? '<span class="dhint" title="Has details: click the card to show them" aria-label="Has details">☰</span>' : '';
 }
-function detailsPanel(a) {
-  if (!OPEN_DETAILS.has(a.id)) return '';
+function detailsPanel(a, ctx) {
+  if (!OPEN_DETAILS.has(openKey(a, ctx))) return '';
   const it = itemsOf(a);
   return `<div class="dpanel">${(a.notes || '').trim() ? `<div class="dnotes">${esc(a.notes).replace(/\n/g, '<br>')}</div>` : ''}
     ${it.length ? `<div class="ditems">${it.map((i, ix) => `<label class="ditem ${i[1] ? 'ticked' : ''}"><input type="checkbox" data-ctick="${esc(a.id)}:${ix}" ${i[1] ? 'checked' : ''}><span>${esc(i[0])}</span></label>`).join('')}</div>` : ''}
@@ -646,9 +647,9 @@ function dayLabel(d) {
   return diff === 0 ? 'Today' : diff === 1 ? 'Tomorrow' : diff === -1 ? 'Yesterday' : D(d).toLocaleDateString('en-AU', { weekday: 'long' });
 }
 function mRow(a, setDay) {
-  return `<div data-chip="${esc(a.id)}" class="mact ${isMine(a) ? 'mine' : 'other'} ${done(a) ? 'done' : ''} ${late(a) ? 'late' : ''}">
+  return `<div data-chip="${esc(a.id)}" data-ctx="${setDay ? 'mtray' : 'm'}" class="mact ${isMine(a) ? 'mine' : 'other'} ${done(a) ? 'done' : ''} ${late(a) ? 'late' : ''}">
     <button class="tick" data-tick="${esc(a.id)}" aria-label="${done(a) ? 'Reopen' : 'Mark complete'}">✓</button>
-    <div class="cbody"><span class="ct" data-etitle="${esc(a.id)}">${esc(a.title)}</span><small>${esc(shortName(a.owner))}${a.project ? ' · ' + esc(a.project) : ''}${late(a) ? ' · was due ' + fmt(a.due) : ''} ${detailsToggle(a)}</small>${detailsPanel(a)}
+    <div class="cbody"><span class="ct" data-etitle="${esc(a.id)}">${esc(a.title)}</span><small>${esc(shortName(a.owner))}${a.project ? ' · ' + esc(a.project) : ''}${late(a) ? ' · was due ' + fmt(a.due) : ''} ${detailsToggle(a, setDay ? 'mtray' : 'm')}</small>${detailsPanel(a, setDay ? 'mtray' : 'm')}
       ${setDay ? `<span class="mbtns"><button class="btn sm" data-setday="${esc(a.id)}">Due ${esc(dayLabel(S.day).toLowerCase() === 'today' ? 'today' : fmt(S.day))}</button></span>` : ''}</div>
     <span class="mside"><button class="cbtn" data-edit="${esc(a.id)}" aria-label="Edit details">✎</button><button class="cbtn del" data-del="${esc(a.id)}" aria-label="Delete">✕</button></span></div>`;
 }
@@ -742,10 +743,14 @@ function bindAfter() {
   });
 }
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-qdue],[data-expand],[data-firem],[data-padda],[data-gadd],[data-gdel],[data-pnav],[data-pnavclose],[data-dd],[data-setday],[data-psel],[data-tick],[data-del],[data-etitle],[data-meeting],[data-back],[data-mtab],[data-who],[data-wk],[data-add],[data-edit],[data-close],[data-savea],[data-ladd],[data-ldel],[data-idel],[data-pdel],[data-pdelok],[data-pdelno],[data-padd],[data-setup]');
+  const t = e.target.closest('[data-qdue],[data-firem],[data-padda],[data-gadd],[data-gdel],[data-pnav],[data-pnavclose],[data-dd],[data-setday],[data-psel],[data-tick],[data-del],[data-etitle],[data-meeting],[data-back],[data-mtab],[data-who],[data-wk],[data-add],[data-edit],[data-close],[data-savea],[data-ladd],[data-ldel],[data-idel],[data-pdel],[data-pdelok],[data-pdelno],[data-padd],[data-setup]');
   if (!t) {
     const card = e.target.closest('[data-chip]');
-    if (card && !e.target.closest('.dpanel,button,input,textarea,a,label')) { const id = card.dataset.chip; OPEN_DETAILS.has(id) ? OPEN_DETAILS.delete(id) : OPEN_DETAILS.add(id); render(); const n = document.querySelector(`[data-chip="${id}"] .dadd`); if (n && OPEN_DETAILS.has(id) && !hasDetails(aById(id) || {})) n.focus({ preventScroll: true }); }
+    if (card && !e.target.closest('.dpanel,button,input,textarea,a,label')) {
+      const id = card.dataset.chip, ctx = card.dataset.ctx || 'cal', key = ctx + ':' + id;
+      OPEN_DETAILS.has(key) ? OPEN_DETAILS.delete(key) : OPEN_DETAILS.add(key); render();
+      const n = document.querySelector(`[data-chip="${id}"][data-ctx="${ctx}"] .dadd`); if (n && OPEN_DETAILS.has(key) && !hasDetails(aById(id) || {})) n.focus({ preventScroll: true });
+    }
     return;
   }
   const ds = t.dataset;
@@ -753,7 +758,6 @@ document.addEventListener('click', e => {
   if (ds.dd !== undefined) { const n = +ds.dd; S.day = n === 0 ? TODAY() : skipWeekend(addDays(S.day, n), n); render(); return; }
   if (ds.setday) { const a = aById(ds.setday); if (a) setDue(a, S.day); return; }
   if (ds.qdue) { const a = aById(ds.qdue); if (a) setDue(a, ds.qd || ''); return; }
-  if (ds.expand) { OPEN_DETAILS.has(ds.expand) ? OPEN_DETAILS.delete(ds.expand) : OPEN_DETAILS.add(ds.expand); render(); return; }
   if (ds.firem) { t.closest('.fi').remove(); return; }
   if (ds.padda) { const p = P(ds.padda); if (p) editAction(null, null, { project: p.name, group: ds.pgroup || '' }); return; }
   if (ds.gadd) { const p = P(ds.gadd); if (p) addGroup(p); return; }
@@ -788,7 +792,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && t.matches('.chip')) { const el = t.querySelector('[data-etitle]'); if (el) startTitleEdit(el); return; }
   if (e.key === 'Enter' && t.dataset.grename) { t.blur(); return; }
   if (e.key === 'Enter' && t.id === 'f-additem') { e.preventDefault(); const v = t.value.trim(); if (v) { $('f-items').insertAdjacentHTML('beforeend', fItem([v, false])); t.value = ''; } return; }
-  if (e.key === 'Enter' && t.dataset.cadd) { const v = t.value.trim(); const a = aById(t.dataset.cadd); if (!v || !a) return; setItems(a, itemsOf(a).concat([[v, false]]), `Checklist item added: ${v}`); const n = document.querySelector(`[data-cadd="${a.id}"]`); if (n) n.focus({ preventScroll: true }); return; }
+  if (e.key === 'Enter' && t.dataset.cadd) { const v = t.value.trim(); const a = aById(t.dataset.cadd); if (!v || !a) return; setItems(a, itemsOf(a).concat([[v, false]]), `Checklist item added: ${v}`); const box = t.closest('[data-ctx]'); const n = document.querySelector(`[data-chip="${a.id}"][data-ctx="${box ? box.dataset.ctx : 'cal'}"] [data-cadd]`); if (n) n.focus({ preventScroll: true }); return; }
   if (e.key === 'Enter' && t.dataset.iadd !== undefined) {
     const v = t.value.trim(); if (!v) return; const [r, l] = t.dataset.iadd.split(':'); const p = P(r);
     p.lists[+l].items = p.lists[+l].items || []; p.lists[+l].items.push([v, false]); render(); track(saveProject(p));
