@@ -5,15 +5,23 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Task Manager</title>
 <meta name="robots" content="noindex,nofollow">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0D6770">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Tasks">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
-<link rel="stylesheet" href="styles.css?v=20261202c">
+<link rel="stylesheet" href="styles.css?v=20261202d">
 </head>
 <body>
 <div class="top"><div class="top-in">
   <span class="brand">Task Manager</span>
   <nav class="tabs" id="tabs"></nav>
   <span class="status" id="status" role="status"></span>
+  <button class="iconbtn" id="install" hidden title="Install Task Manager as an app">Install app</button>
   <button class="iconbtn undo-btn" id="undo" hidden title=""><span aria-hidden="true">↶</span> Undo <span class="n"></span></button>
   <button class="iconbtn" id="refresh" hidden title="Reload from the Sheet" aria-label="Refresh"><span class="lbl">Refresh</span><span class="ico" aria-hidden="true">↻</span></button>
   <button class="iconbtn" id="settings" hidden title="Settings" aria-label="Settings"><span class="lbl">Settings</span><span class="ico" aria-hidden="true">⚙</span></button>
@@ -24,7 +32,7 @@
 <script src="vendor/marked.min.js"></script>
 <script src="vendor/purify.min.js"></script>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
-<script src="config.js?v=20261202c"></script>
-<script src="app.js?v=20261202c"></script>
+<script src="config.js?v=20261202d"></script>
+<script src="app.js?v=20261202d"></script>
 </body>
 </html>

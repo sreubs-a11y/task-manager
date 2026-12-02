@@ -111,7 +111,7 @@ const appendRows = (tab, rows) => backend('append', { tab, rows });
 const batchValues = data => backend('batch', { data });
 
 /* ---------- data ---------- */
-const ACTION_COLS = ['id', 'title', 'owner', 'for', 'project', 'raised_in', 'raised', 'due', 'due_note', 'status', 'closed_date', 'close_note', 'deleted', 'group', 'notes', 'checklist', 'inbox'];
+const ACTION_COLS = ['id', 'title', 'owner', 'for', 'project', 'raised_in', 'raised', 'due', 'due_note', 'status', 'closed_date', 'close_note', 'deleted', 'group', 'notes', 'checklist', 'inbox', 'order'];
 const PROJECT_COLS = ['name', 'color', 'notes', 'lists', 'groups'];
 let DB = { actions: [], meetings: [], decisions: [], projects: [], history: [], meta: {}, schedule: [], loaded: false, files: null, allMeetings: [] };
 const mdCache = {};
@@ -147,7 +147,7 @@ function mergeMeetings() {
   DB.allMeetings = DB.meetings.concat(extra);
 }
 const actionRow = a => ACTION_COLS.map(c => a[c] ?? '');
-const saveAction = a => putRow(`Actions!A${a._row}:Q${a._row}`, actionRow(a));
+const saveAction = a => putRow(`Actions!A${a._row}:R${a._row}`, actionRow(a));
 const logHistory = (id, event, evidence, meeting) => appendRows('History', [[TODAY(), id, event, meeting || 'manual', evidence || 'Task Manager']]);
 const projectRow = p => [p.name, p.color, p.notes, JSON.stringify(p.lists), JSON.stringify(p.groups || [])];
 const saveProject = p => putRow(`Projects!A${p._row}:E${p._row}`, projectRow(p));
@@ -374,10 +374,14 @@ async function meetingPage() {
 }
 
 /* ---------- actions ---------- */
+/* order within a day: the 'order' column, then ID */
+const byOrder = (x, y) => (parseFloat(x.order) || 1e9) - (parseFloat(y.order) || 1e9) || x.id.localeCompare(y.id);
+const dayList = (list, d) => list.filter(a => a.due === d).sort(byOrder);
+const grip = a => a.pending ? '' : `<span class="grip" data-grip="${esc(a.id)}" title="Drag to reorder" aria-label="Drag to reorder">⠿</span>`;
 function chip(a, mode) {
   const cal = mode === 'cal';
   return `<div class="chip ${isMine(a) ? 'mine' : 'other'} ${done(a) ? 'done' : ''} ${late(a) ? 'late' : ''} ${a.pending ? 'pending' : ''}" draggable="${a.pending ? 'false' : 'true'}" data-drag="${esc(a.id)}" data-chip="${esc(a.id)}" data-ctx="${esc(mode || 'cal')}" tabindex="0">
-    <button class="tick" data-tick="${esc(a.id)}" aria-label="${done(a) ? 'Reopen' : 'Mark complete'}" title="${done(a) ? 'Reopen' : 'Mark complete'}">✓</button>
+    ${mode === 'cal' && !late(a) ? grip(a) : ''}<button class="tick" data-tick="${esc(a.id)}" aria-label="${done(a) ? 'Reopen' : 'Mark complete'}" title="${done(a) ? 'Reopen' : 'Mark complete'}">✓</button>
     <div class="cbody"><span class="ct" data-etitle="${esc(a.id)}" title="Click to edit">${esc(a.title)}</span><small>${esc(shortName(a.owner))}${mode === 'proj' || mode === 'blk' ? (isDate(a.due) ? ' · ' + (late(a) ? 'was due ' : 'due ') + fmt(a.due) : '') : (a.project ? ' · ' + esc(a.project) : '')}${mode === 'tray' && isDate(a.due) ? ' · due ' + fmt(a.due) : ''} ${detailsToggle(a, mode || 'cal')}</small>${detailsPanel(a, mode || 'cal')}</div>
     <span class="cact"><button class="cbtn" data-edit="${esc(a.id)}" aria-label="Edit details of ${esc(a.id)}" title="Owner, date, project">✎</button><button class="cbtn del" data-del="${esc(a.id)}" aria-label="Delete ${esc(a.id)}" title="Delete">✕</button></span></div>`;
 }
@@ -405,7 +409,7 @@ function weekView() {
     <div class="legend"><span><i style="background:var(--mine)"></i>Mine</span><span><i style="background:var(--other)"></i>Others</span><label class="toggle"><input type="checkbox" id="weekends" ${S.weekends ? 'checked' : ''}> Show Saturday and Sunday</label></div></div>
   <div class="weekscroll"><div class="week">
     ${overdue.length ? `<div class="day over"><header><span>Overdue</span><b>${overdue.length}</b></header><div class="slots">${overdue.map(a => chip(a, 'cal')).join('')}</div></div>` : ''}
-    ${days.map((d, i) => `<div class="day ${i > 4 ? 'wkend' : ''} ${d === TODAY() ? 'today' : ''}" data-day="${d}"><header><span>${D(d).toLocaleDateString('en-AU', { weekday: 'short' })}</span><b>${D(d).getDate()}</b></header><div class="slots">${projectBlocks(d)}${vis.filter(a => a.due === d).map(a => chip(a, 'cal')).join('')}</div></div>`).join('')}
+    ${days.map((d, i) => `<div class="day ${i > 4 ? 'wkend' : ''} ${d === TODAY() ? 'today' : ''}" data-day="${d}"><header><span>${D(d).toLocaleDateString('en-AU', { weekday: 'short' })}</span><b>${D(d).getDate()}</b></header><div class="slots">${projectBlocks(d)}<div class="sortlist" data-sortday="${d}">${dayList(vis, d).map(a => chip(a, 'cal')).join('')}</div></div></div>`).join('')}
   </div></div>`;
 }
 
@@ -703,10 +707,10 @@ function dayLabel(d) {
   const diff = Math.round((D(d) - D(TODAY())) / 86400000);
   return diff === 0 ? 'Today' : diff === 1 ? 'Tomorrow' : diff === -1 ? 'Yesterday' : D(d).toLocaleDateString('en-AU', { weekday: 'long' });
 }
-function mRow(a, setDay, ctxIn) {
+function mRow(a, setDay, ctxIn, sortable) {
   const ctx = ctxIn || (setDay ? 'mtray' : 'm');
   return `<div data-chip="${esc(a.id)}" data-ctx="${ctx}" class="${a.pending ? 'pending ' : ''}mact ${isMine(a) ? 'mine' : 'other'} ${done(a) ? 'done' : ''} ${late(a) ? 'late' : ''}">
-    <button class="tick" data-tick="${esc(a.id)}" aria-label="${done(a) ? 'Reopen' : 'Mark complete'}">✓</button>
+    ${sortable ? grip(a) : ''}<button class="tick" data-tick="${esc(a.id)}" aria-label="${done(a) ? 'Reopen' : 'Mark complete'}">✓</button>
     <div class="cbody"><span class="ct" data-etitle="${esc(a.id)}">${esc(a.title)}</span><small>${esc(shortName(a.owner))}${a.project ? ' · ' + esc(a.project) : ''}${late(a) ? ' · was due ' + fmt(a.due) : ''} ${detailsToggle(a, ctx)}</small>${detailsPanel(a, ctx)}
       ${setDay ? `<span class="mbtns"><button class="btn sm" data-setday="${esc(a.id)}">Due ${esc(dayLabel(S.day).toLowerCase() === 'today' ? 'today' : fmt(S.day))}</button></span>` : ''}</div>
     <span class="mside"><button class="cbtn" data-edit="${esc(a.id)}" aria-label="Edit details">✎</button><button class="cbtn del" data-del="${esc(a.id)}" aria-label="Delete">✕</button></span></div>`;
@@ -714,7 +718,7 @@ function mRow(a, setDay, ctxIn) {
 function mobileDay() {
   S.day = skipWeekend(S.day, 1);
   const all = DB.actions.filter(whoOk), vis = all.filter(filed);
-  const due = vis.filter(a => a.due === S.day);
+  const due = dayList(vis, S.day);
   const overdue = S.day === TODAY() ? vis.filter(a => late(a)) : [];
   const nodate = all.filter(inInbox);
   const blocks = projectBlocks(S.day, 'm');
@@ -727,7 +731,7 @@ function mobileDay() {
     <div class="mlistwrap" id="swipe">
       ${overdue.length ? `<div class="msec over"><h3>Overdue <span class="acount">${overdue.length}</span></h3>${overdue.map(a => mRow(a)).join('')}</div>` : ''}
       ${blocks ? `<div class="msec"><h3>Projects</h3>${blocks}</div>` : ''}
-      <div class="msec"><h3>${S.day === TODAY() ? 'Due today' : 'Due'} <span class="acount">${due.length}</span></h3>${due.map(a => mRow(a)).join('') || '<div class="empty">Nothing due. Swipe for other days.</div>'}</div>
+      <div class="msec"><h3>${S.day === TODAY() ? 'Due today' : 'Due'} <span class="acount">${due.length}</span></h3>${due.length ? `<div class="sortlist" data-sortday="${S.day}">${due.map(a => mRow(a, false, null, true)).join('')}</div>` : '<div class="empty">Nothing due. Swipe for other days.</div>'}</div>
       <details class="msec nodate" ${S.nodateOpen ? 'open' : ''} id="nodate"><summary><h3>Inbox <span class="acount">${nodate.length}</span></h3></summary>${nodate.map(a => mRow(a, true)).join('') || '<div class="empty">Inbox is empty.</div>'}</details>
     </div>
     <button class="fab" data-add="" aria-label="Add action">+</button>`;
@@ -782,6 +786,44 @@ function deleteProject(p) {
   track(backend('deleteRow', { tab: 'Projects', row }));
 }
 
+/* ---------- reorder a day's actions with the ⠿ handle ---------- */
+let sorting = null;
+document.addEventListener('pointerdown', e => {
+  const g = e.target.closest('[data-grip]'); if (!g) return;
+  const item = g.closest('[data-chip]'), list = item && item.closest('[data-sortday]'); if (!list) return;
+  e.preventDefault(); e.stopPropagation();
+  try { g.setPointerCapture(e.pointerId); } catch (_) {}
+  const before = [...list.querySelectorAll(':scope > [data-chip]')].map(x => x.dataset.chip);
+  sorting = { g, item, list, before, id: e.pointerId };
+  item.classList.add('sorting'); document.body.classList.add('is-sorting');
+}, true);
+document.addEventListener('pointermove', e => {
+  if (!sorting || e.pointerId !== sorting.id) return;
+  e.preventDefault();
+  const { item, list } = sorting;
+  const sibs = [...list.querySelectorAll(':scope > [data-chip]')].filter(x => x !== item);
+  const next = sibs.find(x => { const r = x.getBoundingClientRect(); return e.clientY < r.top + r.height / 2; });
+  if (next) { if (item.nextElementSibling !== next) list.insertBefore(item, next); }
+  else if (list.lastElementChild !== item) list.appendChild(item);
+}, true);
+function endSort(e) {
+  if (!sorting || (e && e.pointerId !== sorting.id)) return;
+  const { item, list, before } = sorting; sorting = null;
+  item.classList.remove('sorting'); document.body.classList.remove('is-sorting');
+  const after = [...list.querySelectorAll(':scope > [data-chip]')].map(x => x.dataset.chip);
+  if (after.join() === before.join()) return;
+  const acts = after.map(aById).filter(Boolean);
+  const was = acts.map(a => [a, a.order || '']);
+  acts.forEach((a, i) => { a.order = String((i + 1) * 10); });
+  const changed = acts.filter((a, i) => String(was[i][1]) !== a.order && a._row);
+  pushUndo('reorder', { run: () => { was.forEach(([a, o]) => { a.order = o; }); render(); track(batchValues(was.filter(([a]) => a._row).map(([a, o]) => ({ range: `Actions!R${a._row}`, values: [[o]] })))); } });
+  render(); toast('Order saved', undoLast);
+  if (changed.length) track(batchValues(changed.map(a => ({ range: `Actions!R${a._row}`, values: [[a.order]] }))));
+}
+document.addEventListener('pointerup', endSort, true);
+document.addEventListener('pointercancel', endSort, true);
+document.addEventListener('dragstart', e => { if (sorting || e.target.closest && e.target.closest('[data-grip]')) e.preventDefault(); }, true);
+
 /* ---------- events ---------- */
 function bindAfter() {
   const mq = $('mq'); if (mq) mq.addEventListener('input', e => { S.mq = e.target.value; const p = e.target.selectionStart; render(); const n = $('mq'); n.focus(); n.setSelectionRange(p, p); });
@@ -790,7 +832,7 @@ function bindAfter() {
   const sw = $('swipe');
   if (sw) {
     let x0 = null, y0 = null;
-    sw.addEventListener('touchstart', e => { if (e.target.closest('textarea,input')) return; x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, { passive: true });
+    sw.addEventListener('touchstart', e => { if (e.target.closest('textarea,input,[data-grip]')) return; x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, { passive: true });
     sw.addEventListener('touchend', e => {
       if (x0 === null) return; const dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0; x0 = null;
       if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) { const n = dx < 0 ? 1 : -1; S.day = skipWeekend(addDays(S.day, n), n); render(); const h = $('dayhead'); if (h) h.classList.add(n > 0 ? 'in-right' : 'in-left'); }
@@ -903,6 +945,13 @@ $('refresh').addEventListener('click', async () => { setStatus('saving', 'Refres
 $('settings').addEventListener('click', () => setupScreen());
 $('undo').addEventListener('click', () => undoLast());
 window.addEventListener('unhandledrejection', e => { if (e.reason instanceof AuthError) { e.preventDefault(); signInScreen('Your session expired. Sign in again.'); } });
+
+/* ---------- install as an app (Android Chrome, desktop Chrome/Edge) ---------- */
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js').catch(() => {});
+let installPrompt = null;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installPrompt = e; $('install').hidden = false; });
+window.addEventListener('appinstalled', () => { installPrompt = null; $('install').hidden = true; toast('Installed'); });
+$('install').addEventListener('click', async () => { if (!installPrompt) return; installPrompt.prompt(); await installPrompt.userChoice.catch(() => {}); installPrompt = null; $('install').hidden = true; });
 
 start();
 })();

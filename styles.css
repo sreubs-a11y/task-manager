@@ -412,3 +412,14 @@ textarea.cedit{width:100%;font:inherit;font-size:inherit;line-height:1.35;paddin
 .pcard.pending::after{top:10px;bottom:auto;right:14px}
 .pdrawer{bottom:calc(58px + env(safe-area-inset-bottom,0px))}
 .pscrim{bottom:calc(58px + env(safe-area-inset-bottom,0px))}
+
+/* reorder handle */
+.grip{flex:none;cursor:grab;color:var(--muted);font-size:.95rem;line-height:1;padding:1px 0 0;margin-left:-3px;touch-action:none;user-select:none;-webkit-user-select:none;opacity:.55}
+.grip:hover{opacity:1;color:var(--accent)}
+.mact .grip{font-size:1.25rem;padding:2px 2px 0;margin-left:-4px;opacity:.6}
+.sortlist{display:flex;flex-direction:column;gap:6px}
+.chip.sorting,.mact.sorting{box-shadow:0 6px 18px rgba(0,0,0,.18);outline:2px solid var(--accent);opacity:.95;z-index:5;position:relative}
+body.is-sorting,body.is-sorting *{cursor:grabbing !important;user-select:none}
+#install{color:var(--accent);border-color:var(--accent)}
+@media (display-mode:standalone){#install{display:none}}
+@media (max-width:720px){#install{font-size:.78rem;padding:3px 8px}}

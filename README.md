@@ -11,6 +11,8 @@ A small web app for meetings, actions and project planning. It runs entirely in 
 - **Action details**: every action can hold free-text details and a checklist, added in the ✎ dialog. Details stay hidden; a small ☰ after the owner marks cards that have some. Click a card (anywhere except its text, tick or icons) to show its details, tick items or add one with Enter; click again, or press Esc, to hide them. An open card also has quick date buttons (Today, Tomorrow, Next week, a date picker and Clear).
 - **Projects**: one card per project, with free-text notes, checklists and that project's open actions as the same mini cards as the calendar (tick, click to edit, ✎, ✕, drag onto a day). **+ Action** adds an action to the project, and the **+** on a group adds one straight into that group. **+ Group** adds a sub-group; drag actions between groups, rename a group by editing its name, ✕ removes it and its actions become ungrouped. Notes and lists save to the Sheet as you type.
 
+- **Reorder a day**: drag an action's ⠿ handle up or down within its day (calendar column, or Due on the phone's Day view). The order is saved and can be undone.
+- **Install as an app**: on Android, open the site in Chrome and tap **Install app** in the top bar (or Chrome's menu → **Install app** / **Add to Home screen**). It opens full-screen from its own icon. Desktop Chrome and Edge show the same button.
 - **Undo**: every change to an action (complete, reopen, date, edit, delete, filing) and every calendar placement goes on an undo list for the session. The **Undo** button in the top bar steps back one change at a time, most recent first; Ctrl/Cmd+Z does the same outside text boxes.
 - **On a phone** (720px wide or less) the app switches layout: a bottom tab bar with **Day**, **Projects** and **Meetings**. Day shows one day at a time (swipe left/right or use the arrows): that day's project blocks, overdue actions on today, the day's actions, and the Inbox, where one tap sets an action to the day you're viewing. Projects shows the selected project's notes, lists and actions, with the project list in a panel that slides in when you tap the **Projects** tab (tap it again to close it).
 
@@ -72,13 +74,14 @@ Then open <http://localhost:8000>. The origin must be listed in the OAuth client
 | `config.js` | Backend link, client ID and owner name |
 | `backend/Code.gs` | Apps Script backend, bound to the Sheet |
 | `styles.css` | Styles (light and dark) |
+| `manifest.webmanifest`, `sw.js`, `icons/` | What makes the site installable as an app (name, icons, offline start-up) |
 | `vendor/` | Bundled copies of [marked](https://github.com/markedjs/marked) 12.0.2 and [DOMPurify](https://github.com/cure53/DOMPurify) 3.1.6, with their licences |
 
 ## Sheet tabs the app relies on
 
 The app reads columns by header name, so keep row 1 as it is.
 
-- **Actions**: id, title, owner, for, project, raised_in, raised, due, due_note, status (Open/Closed), closed_date, close_note, deleted (TRUE when deleted in the app), group (sub-group on the project card), notes (free text), checklist (JSON list of [item, done]), inbox (TRUE while the action waits in the Inbox)
+- **Actions**: id, title, owner, for, project, raised_in, raised, due, due_note, status (Open/Closed), closed_date, close_note, deleted (TRUE when deleted in the app), group (sub-group on the project card), notes (free text), checklist (JSON list of [item, done]), inbox (TRUE while the action waits in the Inbox), order (position within its day, set by dragging the ⠿ handle)
 - **History**: date, action_id, event, meeting, evidence
 - **Meetings**: id, date, title, type, series, file_name, file_id, attendees, projects, confidential, source
 - **Decisions**: id, date, meeting, project, text, made_by, status, superseded_by
