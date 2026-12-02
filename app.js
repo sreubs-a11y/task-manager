@@ -181,6 +181,19 @@ const shortName = n => !n ? 'Unassigned' : (meName() && n.trim().toLowerCase() =
 /* ---------- shell ---------- */
 const NAV = [['meetings', 'Meetings'], ['actions', 'Actions']];
 const NAV_MOBILE = [['actions', 'Day'], ['projects', 'Projects'], ['meetings', 'Meetings']];
+/* phone: the Projects tab opens the project list; tapping it again closes it */
+function setDrawer(open) {
+  S.pnavOpen = open;
+  document.querySelectorAll('.pdrawer,.pscrim').forEach(el => el.classList.toggle('open', open));
+  const t = document.querySelector('.tabs a[href="#projects"]'); if (t) t.setAttribute('aria-expanded', String(open));
+}
+document.addEventListener('click', e => {
+  const a = e.target.closest('.tabs a[href="#projects"]');
+  if (!a || !isMobile()) return;
+  e.preventDefault(); e.stopPropagation();
+  if (S.tab !== 'projects') { S.pnavOpen = true; location.hash = 'projects'; }
+  else setDrawer(!S.pnavOpen);
+}, true);
 function render() {
   const keepX = window.scrollX, keepY = window.scrollY; // redraws must not move the view
   const nav = isMobile() ? NAV_MOBILE : NAV;
@@ -724,11 +737,9 @@ function mobileProjects() {
   if (!ps.find(p => String(p._row) === String(S.proj))) S.proj = ps.length ? ps[0]._row : null;
   const sel = P(S.proj);
   const col = p => esc(/^#[0-9a-f]{6}$/i.test(p.color) ? p.color : '#0D6770');
-  return `<div class="phead"><button class="btn sm pmenu" data-pnav="1" aria-expanded="false" aria-controls="pdrawer">☰ Projects</button>
-</div>
-    <div class="ppane">${sel ? projectCard(sel) : '<div class="empty">No projects yet. Open Projects and tap + New.</div>'}</div>
-    <div class="pscrim" data-pnavclose="1"></div>
-    <nav class="pdrawer pnav" id="pdrawer" aria-label="Projects">
+  return `    <div class="ppane">${sel ? projectCard(sel) : '<div class="empty">No projects yet. Open Projects and tap + New.</div>'}</div>
+    <div class="pscrim ${S.pnavOpen ? 'open' : ''}" data-pnavclose="1"></div>
+    <nav class="pdrawer pnav ${S.pnavOpen ? 'open' : ''}" id="pdrawer" aria-label="Projects">
       <div class="pdh"><b>Projects</b><button class="cbtn" data-pnavclose="1" aria-label="Close">✕</button></div>
       ${ps.map(p => `<button data-psel="${p._row}" class="${String(p._row) === String(S.proj) ? 'on' : ''}" style="--pc:${col(p)}"><i></i><span>${esc(p.name)}</span></button>`).join('')}
       <button class="padd" data-padd="1">+ New project</button></nav>`;
@@ -827,8 +838,8 @@ document.addEventListener('click', e => {
   if (ds.padda) { const p = P(ds.padda); if (p) editAction(null, null, { project: p.name, group: ds.pgroup || '' }); return; }
   if (ds.gadd) { const p = P(ds.gadd); if (p) addGroup(p); return; }
   if (ds.gdel) { const [r, gi] = ds.gdel.split(':'); const p = P(r); if (p) deleteGroup(p, +gi); return; }
-  if (ds.pnav || ds.pnavclose) { const open = !!ds.pnav; document.querySelectorAll('.pdrawer,.pscrim').forEach(el => el.classList.toggle('open', open)); const b = document.querySelector('.pmenu'); if (b) b.setAttribute('aria-expanded', String(open)); return; }
-  if (ds.psel) { S.proj = ds.psel; render(); window.scrollTo(0, 0); return; }
+  if (ds.pnav || ds.pnavclose) { setDrawer(!!ds.pnav); return; }
+  if (ds.psel) { S.proj = ds.psel; S.pnavOpen = false; render(); window.scrollTo(0, 0); return; }
   if (ds.tick) { const a = aById(ds.tick); if (a) setClosed(a, !done(a)); return; }
   if (ds.del) { const a = aById(ds.del); if (a) deleteAction(a); return; }
   if (ds.etitle) return startTitleEdit(t);
@@ -850,7 +861,7 @@ document.addEventListener('click', e => {
   if (ds.padd) return addProject();
 });
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') { if (OPEN_DETAILS.size && !layer.innerHTML) { OPEN_DETAILS.clear(); render(); } layer.innerHTML = ''; document.querySelectorAll('.pdrawer,.pscrim').forEach(el => el.classList.remove('open')); return; }
+  if (e.key === 'Escape') { if (OPEN_DETAILS.size && !layer.innerHTML) { OPEN_DETAILS.clear(); render(); } layer.innerHTML = ''; if (S.pnavOpen) setDrawer(false); return; }
   const t = e.target;
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && !t.closest('input,textarea,select,[contenteditable]')) { e.preventDefault(); undoLast(); return; }
   if (e.key === 'Enter' && t.matches('.mrow')) { location.hash = 'meeting-' + t.dataset.meeting; return; }

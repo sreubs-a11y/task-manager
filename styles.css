@@ -410,3 +410,5 @@ textarea.cedit{width:100%;font:inherit;font-size:inherit;line-height:1.35;paddin
 .chip.pending,.mact.pending,.pcard.pending{opacity:.6;pointer-events:none;position:relative}
 .chip.pending::after,.mact.pending::after,.pcard.pending::after{content:"Saving…";position:absolute;right:8px;bottom:4px;font-size:.68rem;color:var(--muted)}
 .pcard.pending::after{top:10px;bottom:auto;right:14px}
+.pdrawer{bottom:calc(58px + env(safe-area-inset-bottom,0px))}
+.pscrim{bottom:calc(58px + env(safe-area-inset-bottom,0px))}
