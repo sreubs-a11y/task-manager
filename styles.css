@@ -423,3 +423,9 @@ body.is-sorting,body.is-sorting *{cursor:grabbing !important;user-select:none}
 #install{color:var(--accent);border-color:var(--accent)}
 @media (display-mode:standalone){#install{display:none}}
 @media (max-width:720px){#install{font-size:.78rem;padding:3px 8px}}
+
+/* thin moving bar under the top bar while syncing */
+.top{position:sticky}
+body.syncing .top::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:2px;background:linear-gradient(90deg,transparent,var(--accent),transparent);background-size:40% 100%;background-repeat:no-repeat;animation:syncbar 1.1s linear infinite}
+@keyframes syncbar{from{background-position:-40% 0}to{background-position:140% 0}}
+@media (prefers-reduced-motion:reduce){body.syncing .top::after{animation:none;background:var(--accent);opacity:.4}}

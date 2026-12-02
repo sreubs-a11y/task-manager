@@ -63,10 +63,12 @@ function gisReady() {
    at a time in one request ("multi"), so a burst of changes costs one round trip
    and a change-then-undo can never land in the wrong order. */
 const READS = new Set(['load', 'files', 'file', 'config']);
-let writeQueue = [], inFlight = false, flushTimer = null, multiOk = true;
+let writeQueue = [], inFlight = false, flushTimer = null, multiOk = true, writeSeq = 0;
+const writesPending = () => inFlight || writeQueue.length > 0 || !!flushTimer;
 let writeChain = Promise.resolve(); // resolves when everything queued so far is saved
 function backend(action, data = {}) {
   if (READS.has(action)) return callBackend(action, data);
+  writeSeq++;
   const p = new Promise((resolve, reject) => writeQueue.push({ op: Object.assign({ action }, data), resolve, reject }));
   writeChain = p.catch(() => {});
   if (!inFlight && !flushTimer) flushTimer = setTimeout(flushWrites, 60);
@@ -121,21 +123,54 @@ function toObjs(values) {
   const head = values[0].map(h => String(h).trim().toLowerCase());
   return values.slice(1).map((r, i) => { const o = { _row: i + 2 }; head.forEach((h, j) => { o[h] = r[j] == null ? '' : String(r[j]); }); return o; }).filter(o => Object.keys(o).some(k => k !== '_row' && o[k] !== ''));
 }
-async function loadAll() {
-  const { tabs } = await backend('load');
+/* Fetch the register. If you change something while the fetch is out, wait for
+   your changes to save and fetch again, so the result already includes them. */
+async function loadAll(refreshFiles) {
+  let tabs;
+  for (let tries = 0; ; tries++) {
+    if (writesPending()) await writeChain;
+    const seq = writeSeq;
+    tabs = (await backend('load')).tabs;
+    if (seq === writeSeq && !writesPending() || tries >= 3) break;
+  }
   const by = {}; Object.keys(tabs).forEach(t => { by[t] = toObjs(tabs[t]); });
   DB.actions = (by.Actions || []).filter(a => String(a.deleted).toUpperCase() !== 'TRUE').map(a => Object.assign(a, { status: a.status === 'Closed' ? 'Closed' : 'Open' }));
   DB.meetings = by.Meetings || [];
   DB.decisions = by.Decisions || [];
-  DB.history = by.History || [];
   const arr = v => { try { const x = JSON.parse(v || '[]'); return Array.isArray(x) ? x : []; } catch (_) { return []; } };
   DB.projects = (by.Projects || []).map(p => Object.assign(p, { lists: arr(p.lists), groups: arr(p.groups).map(String) }));
   DB.meta = {}; (by.Meta || []).forEach(r => { DB.meta[r.key] = { value: r.value, row: r._row }; });
   DB.schedule = (by.Schedule || []).filter(r => isDate(r.date) && r.project);
-  if (!DB.files) { try { DB.files = (await backend('files')).files; } catch (e) { console.error(e); DB.files = []; toast('Could not list the transcripts in Drive: ' + e.message); } }
+  if (!DB.files || refreshFiles) { try { DB.files = (await backend('files')).files; } catch (e) { console.error(e); DB.files = DB.files || []; toast('Could not list the transcripts in Drive: ' + e.message); } }
   mergeMeetings();
   DB.loaded = true;
+  saveCache();
   setStatus('', 'Up to date');
+}
+
+/* ---------- local copy: shown instantly on start-up, replaced by the sync ---------- */
+const CACHE_KEY = 'tm-cache-v1';
+let cacheTimer = null;
+function saveCache() {
+  clearTimeout(cacheTimer); cacheTimer = null;
+  if (!DB.loaded) return;
+  try {
+    localStorage.setItem(CACHE_KEY, JSON.stringify({
+      url: CFG.backendUrl, at: Date.now(),
+      actions: DB.actions.filter(a => !a.pending), meetings: DB.meetings, decisions: DB.decisions,
+      projects: DB.projects.filter(p => !p.pending), schedule: DB.schedule.filter(r => r._row), meta: DB.meta, files: DB.files
+    }));
+  } catch (_) { /* storage full or blocked: the app still works, just without the instant start */ }
+}
+function saveCacheSoon() { if (!cacheTimer) cacheTimer = setTimeout(saveCache, 1000); }
+function loadCache() {
+  try {
+    const c = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
+    if (!c || c.url !== CFG.backendUrl || !Array.isArray(c.actions)) return false;
+    Object.assign(DB, { actions: c.actions, meetings: c.meetings || [], decisions: c.decisions || [], projects: c.projects || [], schedule: c.schedule || [], meta: c.meta || {}, files: c.files || [] });
+    mergeMeetings(); DB.loaded = true;
+    return c.at;
+  } catch (_) { return false; }
 }
 
 function mergeMeetings() {
@@ -207,6 +242,7 @@ function render() {
   else view.innerHTML = actionsPage();
   bindAfter();
   if (window.scrollY !== keepY || window.scrollX !== keepX) window.scrollTo(keepX, keepY);
+  saveCacheSoon();
 }
 MOBILE.addEventListener('change', () => { if (DB.loaded) render(); });
 function route() {
@@ -266,13 +302,27 @@ async function signInScreen(msg) {
   const el = $('gbtn'); if (el) google.accounts.id.renderButton(el, { theme: 'filled_blue', size: 'large', text: 'signin_with', shape: 'pill' });
 }
 async function boot() {
-  view.innerHTML = '<div class="loading">Loading the register…</div>';
-  try { await loadAll(); route(); }
-  catch (e) {
+  const cachedAt = DB.loaded ? false : loadCache();
+  if (cachedAt) { route(); syncing(true); }
+  else view.innerHTML = '<div class="loading">Loading the register…</div>';
+  try {
+    await loadAll(!!cachedAt);
+    syncing(false);
+    if (cachedAt) renderWhenIdle(); else route();
+  } catch (e) {
+    syncing(false);
     if (e instanceof AuthError) return signInScreen();
+    if (cachedAt) { setStatus('error', 'Offline: showing your last copy'); toast("Couldn't sync: " + e.message + ". You're seeing your last saved copy."); return; }
     setupScreen('Could not load the register: ' + e.message);
   }
 }
+function syncing(on) { document.body.classList.toggle('syncing', on); if (on) setStatus('saving', 'Syncing…'); }
+/* don't redraw under your fingers: wait until you've finished typing or dragging */
+const busyEditing = () => { const el = document.activeElement; return !!(sorting || layer.innerHTML || (el && el !== document.body && el.matches('input:not([type=checkbox]):not([type=date]),textarea,select'))); };
+let renderLater = false;
+function renderWhenIdle() { if (busyEditing()) { renderLater = true; return; } renderLater = false; render(); }
+document.addEventListener('focusout', () => setTimeout(() => { if (renderLater && !busyEditing()) { renderLater = false; render(); } }, 50));
+document.addEventListener('click', () => setTimeout(() => { if (renderLater && !busyEditing()) { renderLater = false; render(); } }, 50));
 async function start() {
   if (!CFG.backendUrl || !CFG.me) return setupScreen();
   if (signedIn()) return boot();
@@ -464,7 +514,8 @@ function undoLast() {
   const u = undoStack.pop(); if (!u) return;
   updateUndo();
   if (u.run) { u.run(); toast('Undone: ' + u.label); return; }
-  const a = u.a; ACTION_COLS.forEach(k => { a[k] = u.before[k] ?? ''; });
+  const a = DB.actions.find(x => x.id === u.a.id) || u.a; // a sync may have replaced the object
+  ACTION_COLS.forEach(k => { a[k] = u.before[k] ?? ''; }); if (u.before._row) a._row = u.before._row;
   if (a.deleted !== 'TRUE' && !DB.actions.includes(a)) { DB.actions.push(a); DB.actions.sort((x, y) => x.id.localeCompare(y.id)); }
   render(); toast('Undone: ' + u.label);
   track(Promise.all([saveAction(a), logHistory(a.id, 'Undo: ' + u.label)]));
@@ -694,6 +745,7 @@ async function addSchedule(date, project, quiet) {
   track(appendRows('Schedule', [[date, project]]).then(j => { row._row = j.row; }));
 }
 async function removeSchedule(row, quiet) {
+  if (!DB.schedule.includes(row)) row = DB.schedule.find(r => r.date === row.date && r.project === row.project) || row; // after a sync
   const i = DB.schedule.indexOf(row); if (i < 0) return;
   DB.schedule.splice(i, 1); render();
   if (!quiet) { pushUndo(`take ${row.project} off ${fmt(row.date)}`, { run: () => addSchedule(row.date, row.project, true) }); toast(`${row.project} taken off ${fmt(row.date)}`, undoLast); }
@@ -941,7 +993,7 @@ document.addEventListener('input', e => {
   if (ds.itext) { const [r, l, i] = ds.itext.split(':'); const p = P(r); p.lists[+l].items[+i][0] = t.value; saveProjectSoon(p); return; }
 });
 window.addEventListener('hashchange', () => { if (signedIn() && DB.loaded) route(); });
-$('refresh').addEventListener('click', async () => { setStatus('saving', 'Refreshing…'); try { DB.files = null; await loadAll(); for (const k in mdCache) delete mdCache[k]; render(); } catch (e) { if (e instanceof AuthError) signInScreen('Your session expired. Sign in again.'); else setStatus('error', e.message); } });
+$('refresh').addEventListener('click', async () => { syncing(true); try { await loadAll(true); for (const k in mdCache) delete mdCache[k]; syncing(false); renderWhenIdle(); } catch (e) { syncing(false); if (e instanceof AuthError) signInScreen('Your session expired. Sign in again.'); else setStatus('error', e.message); } });
 $('settings').addEventListener('click', () => setupScreen());
 $('undo').addEventListener('click', () => undoLast());
 window.addEventListener('unhandledrejection', e => { if (e.reason instanceof AuthError) { e.preventDefault(); signInScreen('Your session expired. Sign in again.'); } });
@@ -949,6 +1001,7 @@ window.addEventListener('unhandledrejection', e => { if (e.reason instanceof Aut
 /* ---------- install as an app (Android Chrome, desktop Chrome/Edge) ---------- */
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js').catch(() => {});
 let installPrompt = null;
+window.addEventListener('pagehide', saveCache);
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installPrompt = e; $('install').hidden = false; });
 window.addEventListener('appinstalled', () => { installPrompt = null; $('install').hidden = true; toast('Installed'); });
 $('install').addEventListener('click', async () => { if (!installPrompt) return; installPrompt.prompt(); await installPrompt.userChoice.catch(() => {}); installPrompt = null; $('install').hidden = true; });
