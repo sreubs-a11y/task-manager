@@ -144,6 +144,30 @@ var ACTIONS = {
     });
   },
 
+  /* several writes in one request, run in order under one lock: [{action, ...}] */
+  multi: function (req) {
+    return withLock_(function () {
+      var results = [];
+      (req.ops || []).forEach(function (op, i) {
+        var fn = ACTIONS[op.action];
+        if (!fn || op.action === 'multi' || op.action === 'load' || op.action === 'files' || op.action === 'file') throw new Error('Op ' + i + ': not allowed: ' + op.action);
+        results.push(fn(op) || {});
+      });
+      return { results: results };
+    });
+  },
+
+  /* add a new action in one step: reserve its ID, write the row and its History entry */
+  addAction: function (req) {
+    return withLock_(function () {
+      var id = 'A-' + ('000' + ACTIONS.nextId({ key: 'next_action' }).n).slice(-4);
+      var row = (req.row || []).slice(); row[0] = id;
+      var at = ACTIONS.append({ tab: 'Actions', rows: [row] }).row;
+      ACTIONS.append({ tab: 'History', rows: [[req.date || '', id, 'Raised (added in Task Manager)', req.meeting || 'manual', 'Task Manager']] });
+      return { id: id, row: at };
+    });
+  },
+
   /* every transcript in Transcripts/{Meetings, Monologues, Daily Summaries} */
   files: function () {
     var me = DriveApp.getFileById(SpreadsheetApp.getActive().getId());
@@ -183,8 +207,11 @@ function fit_(values, rows, cols) {
   while (v.length < rows) { var e = []; for (var i = 0; i < cols; i++) e.push(''); v.push(e); }
   return v;
 }
+var LOCK_HELD = false;
 function withLock_(fn) {
+  if (LOCK_HELD) return fn() || {};   // already inside a locked call (e.g. multi)
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
-  try { return fn() || {}; } finally { lock.releaseLock(); }
+  LOCK_HELD = true;
+  try { return fn() || {}; } finally { LOCK_HELD = false; lock.releaseLock(); }
 }

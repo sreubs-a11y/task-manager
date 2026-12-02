@@ -59,21 +59,48 @@ function gisReady() {
 }
 
 /* ---------- backend calls ----------
-   Writes go one at a time, in the order they were made, so a quick
-   change-then-undo can never land in the wrong order. */
+   Reads go straight to the backend. Writes are queued and sent in order, several
+   at a time in one request ("multi"), so a burst of changes costs one round trip
+   and a change-then-undo can never land in the wrong order. */
 const READS = new Set(['load', 'files', 'file', 'config']);
-let writeChain = Promise.resolve();
+let writeQueue = [], inFlight = false, flushTimer = null, multiOk = true;
+let writeChain = Promise.resolve(); // resolves when everything queued so far is saved
 function backend(action, data = {}) {
   if (READS.has(action)) return callBackend(action, data);
-  const run = () => callBackend(action, data);
-  const p = writeChain.then(run, run);
+  const p = new Promise((resolve, reject) => writeQueue.push({ op: Object.assign({ action }, data), resolve, reject }));
   writeChain = p.catch(() => {});
+  if (!inFlight && !flushTimer) flushTimer = setTimeout(flushWrites, 60);
   return p;
+}
+async function flushWrites() {
+  flushTimer = null;
+  if (inFlight || !writeQueue.length) return;
+  inFlight = true;
+  const batch = writeQueue.splice(0, 40);
+  try {
+    if (multiOk && batch.length > 1) {
+      try {
+        const { results } = await callBackend('multi', { ops: batch.map(b => b.op) });
+        batch.forEach((b, i) => b.resolve(Object.assign({ ok: true }, results[i] || {})));
+      } catch (e) {
+        if (/Unknown action: multi/.test(e.message)) { multiOk = false; await sendOneByOne(batch); }
+        else batch.forEach(b => b.reject(e));
+      }
+    } else await sendOneByOne(batch);
+  } finally {
+    inFlight = false;
+    if (writeQueue.length) flushTimer = setTimeout(flushWrites, 0);
+  }
+}
+async function sendOneByOne(batch) {
+  for (const b of batch) {
+    try { b.resolve(await callBackend(b.op.action, b.op)); } catch (e) { b.reject(e); }
+  }
 }
 async function callBackend(action, data) {
   if (!CFG.backendUrl) throw new Error('No backend link set');
   let r;
-  try { r = await fetch(CFG.backendUrl, { method: 'POST', body: JSON.stringify(Object.assign({ action, session: getSession() }, data)) }); }
+  try { r = await fetch(CFG.backendUrl, { method: 'POST', body: JSON.stringify(Object.assign({}, data, { action, session: getSession() })) }); }
   catch (_) { throw new Error("Can't reach the backend. Check your connection."); }
   let j; try { j = await r.json(); } catch (_) { throw new Error("The backend link doesn't look right: it should be the web app URL ending in /exec."); }
   if (!j.ok) { if (j.code === 'auth') { setSession(''); throw new AuthError(j.error); } throw new Error(j.error || 'Something went wrong'); }
@@ -336,7 +363,7 @@ async function meetingPage() {
 /* ---------- actions ---------- */
 function chip(a, mode) {
   const cal = mode === 'cal';
-  return `<div class="chip ${isMine(a) ? 'mine' : 'other'} ${done(a) ? 'done' : ''} ${late(a) ? 'late' : ''}" draggable="true" data-drag="${esc(a.id)}" data-chip="${esc(a.id)}" data-ctx="${esc(mode || 'cal')}" tabindex="0">
+  return `<div class="chip ${isMine(a) ? 'mine' : 'other'} ${done(a) ? 'done' : ''} ${late(a) ? 'late' : ''} ${a.pending ? 'pending' : ''}" draggable="${a.pending ? 'false' : 'true'}" data-drag="${esc(a.id)}" data-chip="${esc(a.id)}" data-ctx="${esc(mode || 'cal')}" tabindex="0">
     <button class="tick" data-tick="${esc(a.id)}" aria-label="${done(a) ? 'Reopen' : 'Mark complete'}" title="${done(a) ? 'Reopen' : 'Mark complete'}">✓</button>
     <div class="cbody"><span class="ct" data-etitle="${esc(a.id)}" title="Click to edit">${esc(a.title)}</span><small>${esc(shortName(a.owner))}${mode === 'proj' || mode === 'blk' ? (isDate(a.due) ? ' · ' + (late(a) ? 'was due ' : 'due ') + fmt(a.due) : '') : (a.project ? ' · ' + esc(a.project) : '')}${mode === 'tray' && isDate(a.due) ? ' · due ' + fmt(a.due) : ''} ${detailsToggle(a, mode || 'cal')}</small>${detailsPanel(a, mode || 'cal')}</div>
     <span class="cact"><button class="cbtn" data-edit="${esc(a.id)}" aria-label="Edit details of ${esc(a.id)}" title="Owner, date, project">✎</button><button class="cbtn del" data-del="${esc(a.id)}" aria-label="Delete ${esc(a.id)}" title="Delete">✕</button></span></div>`;
@@ -540,15 +567,19 @@ async function submitAction(id) {
     if (changes.length || closeEl) track(Promise.all([saveAction(a), ...(changes.length ? [logHistory(a.id, changes.join('; '))] : [])]));
     return;
   }
-  setStatus('saving', 'Saving…');
-  try {
-    const nid = await nextId('next_action', 'A-', 4);
-    v.inbox = keepInbox || (!v.project && !v.due) ? 'TRUE' : '';
-    const a = Object.assign({ id: nid, raised: TODAY(), due_note: '', deleted: '', closed_date: v.status === 'Closed' ? TODAY() : '', close_note: v.status === 'Closed' ? 'Closed in Task Manager' : '' }, v);
-    await appendRows('Actions', [actionRow(a)]);
+  v.inbox = keepInbox || (!v.project && !v.due) ? 'TRUE' : '';
+  const a = Object.assign({ id: 'new-' + Date.now(), _row: null, pending: true, raised: TODAY(), due_note: '', deleted: '', closed_date: v.status === 'Closed' ? TODAY() : '', close_note: v.status === 'Closed' ? 'Closed in Task Manager' : '' }, v);
+  DB.actions.push(a); render(); toast('Adding…');
+  const fallback = async () => {
+    const nid = await nextId('next_action', 'A-', 4); a.id = nid;
+    const j = await appendRows('Actions', [actionRow(a)]);
     await logHistory(nid, 'Raised (added in Task Manager)', '', v.raised_in || 'manual');
-    await loadAll(); render(); toast(`${nid} added`);
-  } catch (e) { setStatus('error', 'Not saved'); toast('Could not add the action: ' + e.message); }
+    return { id: nid, row: j.row };
+  };
+  track(backend('addAction', { row: actionRow(Object.assign({}, a, { id: '' })), date: TODAY(), meeting: v.raised_in })
+    .catch(e => { if (/Unknown action: addAction/.test(e.message)) return fallback(); throw e; })
+    .then(j => { a.id = j.id; a._row = j.row; a.pending = false; render(); toast(`${a.id} added`); })
+    .catch(e => { DB.actions.splice(DB.actions.indexOf(a), 1); render(); throw e; }));
 }
 
 /* ---------- planning ---------- */
@@ -563,7 +594,7 @@ function projectCard(p) {
     const acts = DB.actions.filter(a => a.project === p.name && !done(a) && filed(a));
     const k = p._row;
     const days = DB.schedule.filter(r => r.project === p.name && r.date >= TODAY()).map(r => r.date).sort();
-    return `<article class="pcard" style="--pc:${esc(/^#[0-9a-f]{6}$/i.test(p.color) ? p.color : '#0D6770')}">
+    return `<article class="pcard ${p.pending ? 'pending' : ''}" style="--pc:${esc(/^#[0-9a-f]{6}$/i.test(p.color) ? p.color : '#0D6770')}">
       <header><span class="pgrip" draggable="true" data-pdrag="${esc(p.name)}" title="Drag onto a day to plan this project for that day" aria-label="Drag ${esc(p.name)} onto a day">⠿</span><input value="${esc(p.name)}" data-pname="${k}" aria-label="Project name"></header>
       <div class="pplan"><span class="id">${days.length ? 'On the calendar: ' + days.slice(0, 4).map(fmt).join(', ') + (days.length > 4 ? ' …' : '') : 'Not on the calendar'}</span><label class="pplan-add" title="Put this project on a day">+ Day<input type="date" data-psched="${k}" aria-label="Put ${esc(p.name)} on a day"></label></div>
       <div class="pb">
@@ -661,7 +692,7 @@ function dayLabel(d) {
 }
 function mRow(a, setDay, ctxIn) {
   const ctx = ctxIn || (setDay ? 'mtray' : 'm');
-  return `<div data-chip="${esc(a.id)}" data-ctx="${ctx}" class="mact ${isMine(a) ? 'mine' : 'other'} ${done(a) ? 'done' : ''} ${late(a) ? 'late' : ''}">
+  return `<div data-chip="${esc(a.id)}" data-ctx="${ctx}" class="${a.pending ? 'pending ' : ''}mact ${isMine(a) ? 'mine' : 'other'} ${done(a) ? 'done' : ''} ${late(a) ? 'late' : ''}">
     <button class="tick" data-tick="${esc(a.id)}" aria-label="${done(a) ? 'Reopen' : 'Mark complete'}">✓</button>
     <div class="cbody"><span class="ct" data-etitle="${esc(a.id)}">${esc(a.title)}</span><small>${esc(shortName(a.owner))}${a.project ? ' · ' + esc(a.project) : ''}${late(a) ? ' · was due ' + fmt(a.due) : ''} ${detailsToggle(a, ctx)}</small>${detailsPanel(a, ctx)}
       ${setDay ? `<span class="mbtns"><button class="btn sm" data-setday="${esc(a.id)}">Due ${esc(dayLabel(S.day).toLowerCase() === 'today' ? 'today' : fmt(S.day))}</button></span>` : ''}</div>
@@ -717,20 +748,27 @@ async function renameProject(p, oldName) {
   track(Promise.all([saveProject(p), hit.length ? batchValues(hit.map(a => ({ range: `Actions!E${a._row}`, values: [[newName]] }))) : null, sch.length ? batchValues(sch.map(r => ({ range: `Schedule!B${r._row}`, values: [[newName]] }))) : null]));
   if (hit.length) toast(`Renamed on ${hit.length} action${hit.length > 1 ? 's' : ''} too`);
 }
-async function addProject() {
-  setStatus('saving', 'Saving…');
-  try {
-    await appendRows('Projects', [['New project', COLORS[DB.projects.length % COLORS.length], '', JSON.stringify([{ name: 'To do', items: [] }]), '[]']]);
-    await loadAll(); render();
-    const last = DB.projects[DB.projects.length - 1]; const el = document.querySelector(`[data-pname="${last._row}"]`); if (el) { el.focus(); el.select(); }
-  } catch (e) { setStatus('error', 'Not saved'); toast('Could not add the card: ' + e.message); }
+let addingProject = false;
+function addProject() {
+  if (addingProject) return;
+  addingProject = true;
+  const p = { name: 'New project', color: COLORS[DB.projects.length % COLORS.length], notes: '', lists: [{ name: 'To do', items: [] }], groups: [], _row: 'new' + Date.now(), pending: true };
+  DB.projects.push(p); render();
+  track(appendRows('Projects', [projectRow(p)])
+    .then(j => {
+      const tmp = p._row; p._row = j.row; p.pending = false; addingProject = false; render();
+      const el = document.querySelector(`[data-pname="${p._row}"]`); if (el) { el.focus({ preventScroll: true }); el.select(); }
+      if (S.proj === tmp) S.proj = p._row;
+    })
+    .catch(e => { addingProject = false; DB.projects.splice(DB.projects.indexOf(p), 1); render(); throw e; }));
 }
-async function deleteProject(p) {
-  setStatus('saving', 'Saving…');
-  try {
-    await backend('deleteRow', { tab: 'Projects', row: p._row });
-    await loadAll(); render(); toast('Card deleted');
-  } catch (e) { setStatus('error', 'Not saved'); toast('Could not delete the card: ' + e.message); }
+function deleteProject(p) {
+  if (p.pending) return;
+  const row = p._row;
+  DB.projects.splice(DB.projects.indexOf(p), 1);
+  DB.projects.forEach(x => { if (typeof x._row === 'number' || /^\d+$/.test(x._row)) { if (+x._row > +row) x._row = +x._row - 1; } });
+  render(); toast('Card deleted');
+  track(backend('deleteRow', { tab: 'Projects', row }));
 }
 
 /* ---------- events ---------- */

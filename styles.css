@@ -405,3 +405,8 @@ textarea.cedit{width:100%;font:inherit;font-size:inherit;line-height:1.35;paddin
 .chkl{flex-direction:column}
 .chkl span:last-child{display:flex;align-items:center;gap:6px;color:var(--ink);font-size:.9rem;padding-top:8px}
 .mact .pblock{font-size:.85rem}
+
+/* items still being saved: visible straight away, editable once saved */
+.chip.pending,.mact.pending,.pcard.pending{opacity:.6;pointer-events:none;position:relative}
+.chip.pending::after,.mact.pending::after,.pcard.pending::after{content:"Saving…";position:absolute;right:8px;bottom:4px;font-size:.68rem;color:var(--muted)}
+.pcard.pending::after{top:10px;bottom:auto;right:14px}
