@@ -426,7 +426,8 @@ async function meetingPage() {
 /* ---------- actions ---------- */
 /* order within a day: the 'order' column, then ID */
 const byOrder = (x, y) => (parseFloat(x.order) || 1e9) - (parseFloat(y.order) || 1e9) || x.id.localeCompare(y.id);
-const dayList = (list, d) => list.filter(a => a.due === d).sort(byOrder);
+/* completed actions sink to the bottom of their day, keeping their own order */
+const dayList = (list, d) => list.filter(a => a.due === d).sort((x, y) => (done(x) - done(y)) || byOrder(x, y));
 const grip = a => a.pending ? '' : `<span class="grip" data-grip="${esc(a.id)}" title="Drag to reorder" aria-label="Drag to reorder">⠿</span>`;
 function chip(a, mode) {
   const cal = mode === 'cal';
